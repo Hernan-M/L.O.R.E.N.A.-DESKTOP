@@ -12,6 +12,36 @@ log = logging.getLogger(__name__)
 
 IS_WINDOWS = sys.platform == "win32"
 VK_ESCAPE = 0x1B
+GA_ROOT = 2
+WDA_EXCLUDEFROMCAPTURE = 0x00000011
+
+
+def exclude_window_from_capture(widget_hwnd: int) -> bool:
+    """Exclui uma janela top-level do Windows de capturas GDI/DWM.
+
+    Resolve o HWND raiz via ``GetAncestor(..., GA_ROOT)`` porque janelas Tkinter
+    com ``overrideredirect(True)`` expõem o HWND interno em ``winfo_id()``.
+    """
+    if not IS_WINDOWS or widget_hwnd <= 0:
+        return False
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.SetWindowDisplayAffinity.argtypes = (wintypes.HWND, wintypes.DWORD)
+        user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+
+        hwnd = wintypes.HWND(widget_hwnd)
+        root_hwnd = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+        ok = bool(user32.SetWindowDisplayAffinity(root_hwnd, WDA_EXCLUDEFROMCAPTURE))
+        if not ok:
+            log.debug("SetWindowDisplayAffinity retornou False (err=%s).", ctypes.get_last_error())
+        return ok
+    except (AttributeError, OSError, ValueError) as exc:
+        log.debug("Falha ao excluir janela da captura: %s", exc)
+        return False
 
 
 def configure_tkinter_environment() -> None:

@@ -160,59 +160,50 @@ class OutlierGate:
         self._ref: np.ndarray | None = None
         self._pending: list[np.ndarray] = []
 
+    def apply_shift(self, shift: np.ndarray) -> None:
+        """Aplica deslocamento físico de cabeça na referência sem resetar o gate."""
+        if self._ref is not None:
+            self._ref = self._ref + shift
+
     def __call__(self, p: np.ndarray, shift: np.ndarray | None = None) -> np.ndarray:
         if self._ref is None:
             self._ref = np.asarray(p, dtype=float).copy()
-            return self._ref
-        if shift is not None:
-            self._ref[0] += float(shift[0])
-            self._ref[1] += float(shift[1])
-
-        dx = float(p[0] - self._ref[0])
-        dy = float(p[1] - self._ref[1])
-        dist = math.hypot(dx, dy)
-
-        if dist <= self.jump_px:
+            return self._ref.copy()
+        ref_cand = self._ref + shift if shift is not None else self._ref
+        if np.linalg.norm(p - ref_cand) <= self.jump_px:
             self._pending.clear()
-            self._ref[0] = float(p[0])
-            self._ref[1] = float(p[1])
-            return self._ref
-
-        if self._pending:
-            p0 = self._pending[0]
-            d0 = math.hypot(float(p[0] - p0[0]), float(p[1] - p0[1]))
-            if d0 > self.jump_px:
-                self._pending.clear()  # candidatos inconsistentes entre si: recomeça
-
+            self._ref = np.asarray(p, dtype=float).copy()
+            return self._ref.copy()
+        if self._pending and np.linalg.norm(p - self._pending[0]) > self.jump_px:
+            self._pending = []  # candidatos inconsistentes entre si: recomeça
         self._pending.append(np.asarray(p, dtype=float).copy())
         if len(self._pending) >= self.confirm_frames:
-            mean_x = sum(float(c[0]) for c in self._pending) / len(self._pending)
-            mean_y = sum(float(c[1]) for c in self._pending) / len(self._pending)
-            self._ref[0] = mean_x
-            self._ref[1] = mean_y
+            if len(self._pending) >= 2:
+                self._ref = 0.3 * self._pending[-2] + 0.7 * self._pending[-1]
+            else:
+                self._ref = self._pending[-1].copy()
             self._pending.clear()
-        return self._ref
+        return self._ref.copy()
 
 
 class FixationStabilizer:
-    """Zona morta e estabilização de fixação adaptativa.
+    """Zona morta contínua C^0: núcleo estrito (0.5 R) + anel de transição quadrática suave.
 
-    Absorve micro-sacadas fisiológicas e ruído de rastreio enquanto o olhar
-    estiver dentro de ``radius_px``. Com ``smooth=True``, implementa uma âncora
-    contínua com taxa de convergência (catch-up) que elimina o efeito escada (ratchet)
-    ao seguir alvos em baixa velocidade E garante convergência assintótica suave
-    ao alvo de fixação final (sem erro residual de arrasto), enquanto sacadas amplas
-    (> break_mult * radius) rompem a âncora imediatamente para novo foco.
+    Por padrão (``smooth=False``), utiliza o modelo quadrático C^0 com ancoragem de dwell
+    no raio ``R`` (testado em D1–D5). Quando ``smooth=True`` é solicitado explicitamente,
+    utiliza âncora contínua com convergência assintótica (catch-up) para perseguição suave.
     """
 
     def __init__(
         self,
         radius_px: float,
-        smooth: bool = True,
+        inner_ratio: float = 0.5,
+        smooth: bool = False,
         break_mult: float = 2.5,
         catchup_rate: float = 0.25,
     ) -> None:
         self.radius_px = radius_px
+        self.inner_ratio = inner_ratio
         self.smooth = smooth
         self.break_mult = break_mult
         self.catchup_rate = catchup_rate
@@ -220,22 +211,14 @@ class FixationStabilizer:
 
     def reset(self) -> None:
         self.center: np.ndarray | None = None
+        self._anchor: np.ndarray | None = None
         self.fixation_start: float = 0.0
         self._dragging: bool = False
         self._last_p: tuple[float, float] | None = None
         self._last_t: float | None = None
 
-    def __call__(self, p: np.ndarray, t: float) -> np.ndarray:
-        px = float(p[0])
-        py = float(p[1])
-        if self.center is None or self._last_p is None or self._last_t is None:
-            self.center = np.array([px, py], dtype=float)
-            self.fixation_start = t
-            self._dragging = False
-            self._last_p = (px, py)
-            self._last_t = t
-            return self.center.copy()
-
+    def _call_smooth(self, px: float, py: float, t: float) -> np.ndarray:
+        assert self.center is not None and self._last_p is not None and self._last_t is not None
         dt = max(t - self._last_t, 1e-3)
         gaze_speed = math.hypot(px - self._last_p[0], py - self._last_p[1]) / dt
         self._last_p = (px, py)
@@ -245,23 +228,14 @@ class FixationStabilizer:
         dy = py - self.center[1]
         dist = math.hypot(dx, dy)
 
-        if not self.smooth:
-            if dist > self.radius_px:
-                self.center[0] = px
-                self.center[1] = py
-                self.fixation_start = t
-            return self.center.copy()
-
-        break_radius = self.radius_px * self.break_mult
-        if dist >= break_radius:
-            # Sacada rápida ampla: salta para o novo alvo e reinicia a fixação
+        if dist >= self.radius_px * self.break_mult:
             self.center[0] = px
             self.center[1] = py
+            self._anchor = self.center.copy()
             self.fixation_start = t
             self._dragging = False
             return self.center.copy()
 
-        # Quando o olhar para ou desacelera (repouso no alvo final), converge a âncora:
         if gaze_speed < 40.0:
             if dist <= 1.0:
                 self.center[0] = px
@@ -273,21 +247,60 @@ class FixationStabilizer:
             return self.center.copy()
 
         if dist > self.radius_px:
-            # Movimento contínuo suave (leaky anchor C^0 contínua):
-            # Desloca a âncora suavemente na direção do olhar sem degrau
             excess = dist - self.radius_px
             scale = excess / dist
             self.center[0] += dx * scale
             self.center[1] += dy * scale
+            self._anchor = self.center.copy()
             self._dragging = True
             self.fixation_start = t
             return self.center.copy()
 
-        # Fixação estável dentro da zona morta: absorve todo tremor/ruído
+        return self.center.copy()
+
+    def __call__(self, p: np.ndarray, t: float) -> np.ndarray:
+        px = float(p[0])
+        py = float(p[1])
+        if self.center is None or self._anchor is None:
+            self.center = np.array([px, py], dtype=float)
+            self._anchor = self.center.copy()
+            self.fixation_start = t
+            self._dragging = False
+            self._last_p = (px, py)
+            self._last_t = t
+            return self.center.copy()
+
+        if self.smooth:
+            return self._call_smooth(px, py, t)
+
+        p_arr = np.array([px, py], dtype=float)
+        r = self.radius_px
+        r_in = self.inner_ratio * r
+        d = float(np.linalg.norm(p_arr - self.center))
+
+        if d <= r_in or d < 1e-9:
+            c_new = self.center
+        elif d <= r:
+            u = (p_arr - self.center) / d
+            s = (d - r_in) / max(r - r_in, 1e-6)
+            c_new = self.center + (s * s * (d - r_in)) * u
+        else:
+            u = (p_arr - self.center) / d
+            c_new = p_arr - r_in * u
+
+        # Ancoragem do dwell timer enquanto permanecer no raio de fixação da âncora
+        dist_from_anchor = float(np.linalg.norm(c_new - self._anchor))
+        if dist_from_anchor <= r:
+            self.center = c_new
+        else:
+            self.center = c_new
+            self._anchor = c_new.copy()
+            self.fixation_start = t
+
         return self.center.copy()
 
     def fixation_duration(self, t: float) -> float:
-        return 0.0 if self.center is None else t - self.fixation_start
+        return 0.0 if self.center is None else max(0.0, t - self.fixation_start)
 
 
 class DwellClicker:
@@ -296,6 +309,14 @@ class DwellClicker:
     def __init__(self, dwell_s: float) -> None:
         self.dwell_s = dwell_s
         self._fired_for: float | None = None
+
+    def consume(self, fixation_start: float) -> None:
+        """Marca uma fixação como já clicada (ex.: pela lupa) para evitar duplo clique."""
+        self._fired_for = fixation_start
+
+    def reset(self) -> None:
+        """Limpa o registro da última fixação clicada."""
+        self._fired_for = None
 
     def update(self, stabilizer: FixationStabilizer, t: float) -> tuple[bool, float]:
         duration = stabilizer.fixation_duration(t)

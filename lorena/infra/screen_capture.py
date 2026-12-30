@@ -12,7 +12,6 @@ log = logging.getLogger(__name__)
 
 IS_WINDOWS = sys.platform == "win32"
 SRCCOPY = 0x00CC0020
-CAPTUREBLT = 0x40000000
 DIB_RGB_COLORS = 0
 
 
@@ -86,7 +85,7 @@ class ScreenCapture:
         old_hbm = g.SelectObject(hdc_mem, hbm)
 
         try:
-            g.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, SRCCOPY | CAPTUREBLT)
+            g.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, SRCCOPY)
 
             bmi = BITMAPINFO()
             bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER)
