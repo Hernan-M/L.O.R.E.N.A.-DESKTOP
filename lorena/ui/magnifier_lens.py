@@ -16,6 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageTk
 
 from lorena.config import MagnifierSettings
+from lorena.infra import platform
 from lorena.infra.screen_capture import ScreenCapture
 from lorena.services.magnifier_controller import (
     MagnifierState,
@@ -30,6 +31,20 @@ log = logging.getLogger(__name__)
 IS_WINDOWS = sys.platform == "win32"
 TRANSPARENT_COLOR = "#000001"
 AIM_PROGRESS_COLOR = "#00e676"  # Verde esmeralda de confirmação de mira
+
+
+def compute_lens_reticle_pos(status: MagnifierStatus, diameter: int) -> tuple[float, float] | None:
+    """Calcula a posição (lx, ly) do retículo na janela da lente usando a ROI real clampeada."""
+    ref = status.roi_center if status.roi_center is not None else status.center
+    if status.real_target is None or ref is None:
+        return None
+    ref_x, ref_y = ref
+    rx, ry = status.real_target
+    zoom = status.zoom_factor
+    lx = (rx - ref_x) * zoom + diameter / 2.0
+    ly = (ry - ref_y) * zoom + diameter / 2.0
+    bound = max(10.0, float(diameter - 10))
+    return (max(10.0, min(bound, lx)), max(10.0, min(bound, ly)))
 
 
 class MagnifierLens:
@@ -59,6 +74,8 @@ class MagnifierLens:
 
         self._diameter = int(self._s.lens_radius_px * 2)
         self._win.geometry(f"{self._diameter}x{self._diameter}+0+0")
+        self._win.update_idletasks()
+        self._capture_excluded: bool = self._apply_capture_exclusion()
 
         self._canvas = tk.Canvas(
             self._win,
@@ -145,6 +162,13 @@ class MagnifierLens:
             width=3,
         )
 
+    def _apply_capture_exclusion(self) -> bool:
+        try:
+            return platform.exclude_window_from_capture(int(self._win.winfo_id()))
+        except tk.TclError as exc:
+            log.debug("Não foi possível obter HWND da lente: %s", exc)
+            return False
+
     def _open_lens(self, status: MagnifierStatus) -> None:
         """Inicia a captura inicial da tela e animação fluida Ease-In."""
         if status.center is None:
@@ -162,14 +186,19 @@ class MagnifierLens:
             self._win_x = max(0, min(sw - self._diameter, int(cx - self._diameter // 2)))
             self._win_y = max(0, min(sh - self._diameter, int(cy - self._diameter // 2)))
 
+        # Sem exclusão de captura pelo SO, oculta eventual anel de CHARGING antes de capturar
+        if not self._capture_excluded:
+            self._win.withdraw()
+            self._win.update_idletasks()
+
+        # Captura inicial do ROI na tela real ANTES de exibir a lente
+        self._capture_and_update_texture(status)
+
         self._win.geometry(
             f"{self._diameter}x{self._diameter}+{self._win_x}+{self._win_y}"
         )
         self._win.deiconify()
         self._win.lift()
-
-        # Captura inicial do ROI na tela real
-        self._capture_and_update_texture(status)
 
         self._is_opening = True
         self._is_closing = False
@@ -181,16 +210,17 @@ class MagnifierLens:
 
     def _capture_and_update_texture(self, status: MagnifierStatus) -> None:
         """Captura um frame da tela real centrada na ROI e cria a máscara circular."""
-        if status.center is None:
+        ref = status.roi_center if status.roi_center is not None else status.center
+        if ref is None:
             return
 
-        cx, cy = status.center
+        ref_x, ref_y = ref
         zoom = max(1.0, float(status.zoom_factor))
         roi_size = max(32, int(round(self._diameter / zoom)))
 
         try:
             roi_rgb = self._capture.capture_roi(
-                int(cx), int(cy), roi_size, roi_size, self._screen
+                int(math.floor(ref_x)), int(math.floor(ref_y)), roi_size, roi_size, self._screen
             )
             roi_img = Image.fromarray(roi_rgb).resize(
                 (self._diameter, self._diameter), Image.BILINEAR
@@ -206,8 +236,10 @@ class MagnifierLens:
             log.debug("Erro ao capturar textura da tela: %s", exc)
 
     def _start_live_refresh(self) -> None:
-        """Inicia o loop assíncrono de Live Viewport (10 FPS) via Tkinter after."""
+        """Inicia o loop assíncrono de Live Viewport (10 FPS) apenas com exclusão de captura ativa."""
         self._cancel_live_refresh()
+        if not self._capture_excluded:
+            return
         hz = getattr(self._s, "live_refresh_hz", 10.0)
         if hz <= 0:
             return
@@ -218,13 +250,13 @@ class MagnifierLens:
         if self._live_job is not None:
             try:
                 self._root.after_cancel(self._live_job)
-            except Exception:
-                pass
+            except tk.TclError as exc:
+                log.debug("Falha ao cancelar live refresh da lente: %s", exc)
             self._live_job = None
 
     def _on_live_refresh_tick(self, interval_ms: int) -> None:
         self._live_job = None
-        if not self._is_fully_open or self._active_status is None:
+        if not self._capture_excluded or not self._is_fully_open or self._active_status is None:
             return
         if self._active_status.state is MagnifierState.ACTIVE:
             self._capture_and_update_texture(self._active_status)
@@ -335,22 +367,9 @@ class MagnifierLens:
             return
 
         self._render_lens_frame(1.0)
-        if status.real_target is not None and status.center is not None:
-            cx, cy = status.center
-            rx, ry = status.real_target
-            zoom = status.zoom_factor
-
-            # Ponto de mira dentro da janela da lente
-            if status.window_pos is not None:
-                wx, wy = status.window_pos
-                lx = (rx - cx) * zoom + self._diameter // 2
-                ly = (ry - cy) * zoom + self._diameter // 2
-            else:
-                lx = (rx - cx) * zoom + self._diameter // 2
-                ly = (ry - cy) * zoom + self._diameter // 2
-
-            lx = max(10, min(self._diameter - 10, lx))
-            ly = max(10, min(self._diameter - 10, ly))
+        pos = compute_lens_reticle_pos(status, self._diameter)
+        if pos is not None:
+            lx, ly = pos
 
             # Se houver progresso de dwell de mira, desenha o anel verde de clique
             if status.aim_progress > 0.0:
@@ -384,8 +403,8 @@ class MagnifierLens:
         if self._anim_job is not None:
             try:
                 self._root.after_cancel(self._anim_job)
-            except Exception:
-                pass
+            except tk.TclError as exc:
+                log.debug("Falha ao cancelar animação da lente: %s", exc)
             self._anim_job = None
         self._cancel_live_refresh()
 

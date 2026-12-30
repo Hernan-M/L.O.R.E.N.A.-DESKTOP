@@ -30,7 +30,7 @@ from lorena.mapping.filters import (
 from lorena.mapping.gaze_mapper import GazeMapper
 from lorena.mapping.geometry import DEFAULT_PITCH_MM, deg_to_px
 from lorena.services.cursor import Cursor
-from lorena.services.magnifier_controller import MagnifierController, MagnifierState
+from lorena.services.magnifier_controller import MagnifierController, MagnifierState, MagnifierStatus
 from lorena.vision.blink_detector import BlinkDetector
 
 log = logging.getLogger(__name__)
@@ -54,6 +54,7 @@ class CursorSession:
         self._dwell = DwellClicker(settings.tracking.dwell_s)
         self._blink = BlinkDetector(settings.blink)
         self._magnifier = MagnifierController(settings.magnifier, screen_size=mapper.screen_size) if getattr(settings, "magnifier", None) else None
+        self._last_mag_status: MagnifierStatus | None = None
         self._history = PositionHistory()
         self._frozen_at: np.ndarray | None = None
         self._last_seen: float | None = None
@@ -89,6 +90,7 @@ class CursorSession:
         self._gate.reset()
         self._euro.reset()
         self._stabilizer.reset()
+        self._dwell.reset()
         self._euro_yaw.reset()
         self._euro_pitch.reset()
         self._euro_hx.reset()
@@ -96,6 +98,7 @@ class CursorSession:
         self._euro_lid.reset()
         if self._magnifier is not None:
             self._magnifier.reset()
+        self._last_mag_status = None
         self._history.clear()
         self._jitter.clear()
         self._last_raw = None
@@ -119,6 +122,7 @@ class CursorSession:
             self._frozen_at = None
             if self._magnifier is not None:
                 self._magnifier.reset()
+            self._last_mag_status = None
             if self._last_seen is None or t - self._last_seen > self._s.tracking.lost_after_s:
                 if self._state is not TrackingState.LOST:
                     self._reset_filters()
@@ -144,17 +148,26 @@ class CursorSession:
                 self._frozen_at = self._history.at(t - self._s.blink.freeze_rollback_s)
                 if self._frozen_at is not None:
                     self._cursor.move_to(self._frozen_at)
-            return SessionStatus(self._state, 0.0, None)
+            return SessionStatus(self._state, 0.0, None, magnifier=self._last_mag_status)
 
         if event is not None:
             # Se a lupa estiver ativa no momento do clique (Zoom-and-Click):
             if (self._magnifier is not None and self._magnifier.state is MagnifierState.ACTIVE
                     and getattr(self._s.magnifier, "mode", "zoom_and_click") == "zoom_and_click"):
-                ref_pos = self._frozen_at if self._frozen_at is not None else (self._last_raw if self._last_raw is not None else np.array([0.0, 0.0]))
+                if self._frozen_at is not None:
+                    ref_pos = self._frozen_at
+                elif self._last_dispatch is not None:
+                    ref_pos = self._last_dispatch
+                elif self._magnifier.center is not None:
+                    ref_pos = self._magnifier.center
+                else:
+                    ref_pos = np.zeros(2, dtype=float)
                 target = self._magnifier.map_to_real_screen(ref_pos)
                 self._cursor.move_to(target)
                 self._cursor.click("right" if event is GestureEvent.RIGHT_CLICK else "left")
-                self._magnifier.dismiss()
+                self._magnifier.dismiss(self._stabilizer.fixation_start)
+                self._dwell.consume(self._stabilizer.fixation_start)
+                self._last_mag_status = None
             else:
                 if self._frozen_at is not None:
                     self._cursor.move_to(self._frozen_at)
@@ -277,14 +290,25 @@ class CursorSession:
         self._history.push(t, p)
 
         # Atualiza a máquina de estados da Lupa 2.0
-        mag_status = self._magnifier.update(self._stabilizer, p, t) if self._magnifier is not None else None
+        allow_mag_dwell = (
+            mode in ("dwell", "both")
+            and getattr(self._s.magnifier, "mode", "zoom_and_click") == "zoom_and_click"
+        )
+        mag_status = (
+            self._magnifier.update(self._stabilizer, p, t, allow_aim_click=allow_mag_dwell)
+            if self._magnifier is not None
+            else None
+        )
 
         # 1. Clique desacoplado por permanência dentro da Lupa Inteligente (Aim Dwell):
-        if mag_status is not None and mag_status.fired_click and event is None:
+        if allow_mag_dwell and mag_status is not None and mag_status.fired_click and event is None:
             if mag_status.real_target is not None:
                 self._cursor.move_to(np.array(mag_status.real_target, dtype=float))
             self._cursor.click("left")
-            self._magnifier.dismiss()
+            self._magnifier.dismiss(self._stabilizer.fixation_start)
+            self._dwell.consume(self._stabilizer.fixation_start)
+            mag_status = MagnifierStatus(MagnifierState.IDLE)
+            self._last_mag_status = None
             event = GestureEvent.DWELL_CLICK
 
         # 2. Clique por permanência na tela principal (suspenso quando a lupa estiver ativa):
@@ -297,6 +321,9 @@ class CursorSession:
                     self._cursor.click("left")
                     event = GestureEvent.DWELL_CLICK
 
+        self._last_mag_status = (
+            mag_status if (mag_status is not None and mag_status.state is not MagnifierState.IDLE) else None
+        )
         return SessionStatus(self._state, dwell_progress, event, hint, magnifier=mag_status)
 
     # ----------------------------------------------------------- helpers

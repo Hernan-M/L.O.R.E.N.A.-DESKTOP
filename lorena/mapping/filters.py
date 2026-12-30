@@ -165,6 +165,14 @@ class DwellClicker:
         self.dwell_s = dwell_s
         self._fired_for: float | None = None
 
+    def consume(self, fixation_start: float) -> None:
+        """Marca uma fixação como já clicada (ex.: pela lupa) para evitar duplo clique."""
+        self._fired_for = fixation_start
+
+    def reset(self) -> None:
+        """Limpa o registro da última fixação clicada."""
+        self._fired_for = None
+
     def update(self, stabilizer: FixationStabilizer, t: float) -> tuple[bool, float]:
         duration = stabilizer.fixation_duration(t)
         progress = min(duration / self.dwell_s, 1.0) if self.dwell_s > 0 else 0.0
