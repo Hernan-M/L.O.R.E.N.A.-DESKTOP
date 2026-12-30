@@ -5,13 +5,11 @@ from lorena.infra.platform import configure_tkinter_environment
 from lorena.ui.camera_preview import CameraPreview
 
 
-def test_camera_preview_widget_lifecycle():
-    configure_tkinter_environment()
-    root = tk.Tk()
-    root.withdraw()
+def test_camera_preview_widget_lifecycle(tk_root, monkeypatch):
+    monkeypatch.setattr(CameraPreview, "_worker", lambda self: self._stop_event.wait(timeout=0.5))
 
+    preview = CameraPreview(tk_root, camera_index=0, width=160, height=120)
     try:
-        preview = CameraPreview(root, camera_index=0, width=160, height=120)
         assert preview.camera_index == 0
         assert preview._width == 160
         assert preview._height == 120
@@ -29,4 +27,4 @@ def test_camera_preview_widget_lifecycle():
         # Testa parada idempotente
         preview.stop()
     finally:
-        root.destroy()
+        preview.stop()

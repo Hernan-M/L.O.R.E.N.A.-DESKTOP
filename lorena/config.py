@@ -92,12 +92,17 @@ class BlinkSettings:
     other_open_threshold: float = 0.45
     closed_ratio: float = 0.35     # EAR fechado ≈ closed_ratio * EAR aberto
     default_open_ear: float = 0.28
-    min_wink_s: float = 0.20
+    min_wink_s: float = 0.15
     max_click_s: float = 1.00
     max_long_wink_s: float = 2.50
     pause_hold_s: float = 1.20
-    refractory_s: float = 0.40
+    refractory_s: float = 0.15
     freeze_rollback_s: float = 0.15
+    ear_close_ratio: float = 0.45      # ear / baseline abaixo disso = fechado
+    ear_reopen_ratio: float = 0.60     # histerese: acima disso = aberto de novo
+    asymmetry_ratio: float = 1.35      # razão outro/clique mínima para distinguir wink de blink
+    both_confirm_frames: int = 3       # frames consecutivos sem assimetria para converter wink -> both
+    asymmetry_floor: float = 0.05      # piso do denominador para evitar divisão por zero
 
 
 @dataclass

@@ -62,6 +62,8 @@ class GazeFeatures:
     head_y: float = 0.0
     head_z: float = 0.0
     face_luma: float = 0.0
+    ear_norm_left: float | None = None   # ear_left / open_ear_left sem piso morto
+    ear_norm_right: float | None = None  # ear_right / open_ear_right sem piso morto
 
 
 @dataclass(frozen=True, slots=True)

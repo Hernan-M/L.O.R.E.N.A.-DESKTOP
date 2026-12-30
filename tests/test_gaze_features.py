@@ -77,3 +77,45 @@ def test_gaze_feature_extractor_weighted():
     # Since right eye is closed (openness ~0), left eye dominates (h ~ 0.5)
     assert pytest.approx(features.h, abs=0.05) == 0.5
     assert features.quality > 0.4
+
+
+@pytest.mark.unit
+def test_openness_model_normalized_ear_no_dead_floor():
+    settings = BlinkSettings(default_open_ear=0.259, closed_ratio=0.35)
+    model = OpennessModel(settings, open_left=0.2772, open_right=0.2590)
+
+    # 0.087 está abaixo de closed (0.259 * 0.35 = 0.09065), então openness satura em 0.0
+    assert model.openness(0.087, 0.2590) == pytest.approx(0.0, abs=1e-6)
+    # normalized_ear preserva a razão contínua sem piso morto
+    assert model.normalized_ear(0.087, 0.2590) == pytest.approx(0.087 / 0.2590, abs=1e-4)
+    assert model.normalized_ear(-0.02, 0.2590) == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.unit
+def test_gaze_feature_extractor_preserves_ear_norm_when_looking_down():
+    settings = BlinkSettings(closed_ratio=0.35)
+    model = OpennessModel(settings, open_left=0.2772, open_right=0.2590)
+    extractor = GazeFeatureExtractor(model)
+
+    left_eye = EyeObservation(
+        iris=np.array([120.0, 100.0]),
+        start_corner=np.array([100.0, 100.0]),
+        end_corner=np.array([140.0, 100.0]),
+        ear=0.054,
+    )
+    right_eye = EyeObservation(
+        iris=np.array([220.0, 100.0]),
+        start_corner=np.array([200.0, 100.0]),
+        end_corner=np.array([240.0, 100.0]),
+        ear=0.087,
+    )
+    face = FaceObservation(timestamp=1.0, left_eye=left_eye, right_eye=right_eye)
+
+    features = extractor.extract(face)
+    assert features is not None
+    # Ambos openness zeram no retorno antecipado (acc_o <= 1e-6)
+    assert features.openness_left == pytest.approx(0.0, abs=1e-6)
+    assert features.openness_right == pytest.approx(0.0, abs=1e-6)
+    assert features.ear_norm_left == pytest.approx(0.054 / 0.2772, abs=1e-4)
+    assert features.ear_norm_right == pytest.approx(0.087 / 0.2590, abs=1e-4)
+    assert features.ear_norm_right / features.ear_norm_left > 1.6

@@ -67,12 +67,17 @@
     "other_open_threshold": 0.45,
     "closed_ratio": 0.35,
     "default_open_ear": 0.28,
-    "min_wink_s": 0.2,
+    "min_wink_s": 0.15,
     "max_click_s": 1.0,
     "max_long_wink_s": 2.5,
     "pause_hold_s": 1.2,
-    "refractory_s": 0.4,
-    "freeze_rollback_s": 0.15
+    "refractory_s": 0.15,
+    "freeze_rollback_s": 0.15,
+    "ear_close_ratio": 0.45,
+    "ear_reopen_ratio": 0.6,
+    "asymmetry_ratio": 1.35,
+    "both_confirm_frames": 3,
+    "asymmetry_floor": 0.05
   },
   "tracking": {
     "click_mode": "wink",

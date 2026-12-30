@@ -146,7 +146,13 @@ class CursorSession:
         self._last_seen = t
 
         # --- gestos de piscada (rodam mesmo pausado, p/ permitir retomar) --
-        event = self._blink.update(f.openness_left, f.openness_right, t)
+        event = self._blink.update(
+            f.openness_left,
+            f.openness_right,
+            t,
+            ear_norm_left=f.ear_norm_left,
+            ear_norm_right=f.ear_norm_right,
+        )
         if event is GestureEvent.TOGGLE_PAUSE:
             self._paused = not self._paused
             log.info("Rastreio %s por gesto.", "pausado" if self._paused else "retomado")

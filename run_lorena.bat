@@ -13,10 +13,22 @@ if not exist "%PYTHON_EXE%" (
     set "PYTHON_EXE=python"
 )
 
+if /i "%~1"=="--test" (
+    "%PYTHON_EXE%" -m pytest -q
+    goto :done
+)
+
+if /i "%~1"=="--debug" (
+    "%PYTHON_EXE%" tools\debug_view.py
+    goto :done
+)
+
 "%PYTHON_EXE%" -m lorena %*
+
+:done
 if errorlevel 1 (
     echo.
-    echo [ERRO] L.O.R.E.N.A. encerrou com codigo %errorlevel%.
+    echo [ERRO] Processo encerrou com codigo %errorlevel%.
     pause
     exit /b %errorlevel%
 )

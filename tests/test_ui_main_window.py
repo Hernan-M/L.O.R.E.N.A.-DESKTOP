@@ -6,12 +6,21 @@ from lorena.infra.platform import configure_tkinter_environment
 from lorena.ui.main_window import AppServices, MainWindow
 
 
-def test_main_window_camera_select(tmp_path):
-    configure_tkinter_environment()
-    import tkinter as tk
+@pytest.fixture(autouse=True)
+def _stub_preview_worker(monkeypatch):
+    """Impede abertura real da webcam/MSMF pelas threads de CameraPreview durante testes de UI."""
+    monkeypatch.setattr(
+        "lorena.ui.camera_preview.CameraPreview._worker",
+        lambda self: self._stop_event.wait(timeout=0.5),
+    )
 
-    root = tk.Tk()
-    root.withdraw()
+
+def test_main_window_camera_select(tk_root, monkeypatch):
+    cams_detected = [
+        (1, "Câmera 1 (RGB / Colorida)"),
+        (0, "Câmera 0 (Sensor IR ou Tampa Fechada)"),
+    ]
+    monkeypatch.setattr("lorena.ui.main_window.list_available_cameras", lambda: cams_detected)
 
     settings = Settings()
     mock_pipeline = MagicMock()
@@ -27,10 +36,10 @@ def test_main_window_camera_select(tmp_path):
         cursor=mock_cursor,
     )
 
+    win = MainWindow(tk_root, services)
     try:
-        win = MainWindow(root, services)
         assert win._cb_source is not None
-        assert len(win._cameras) > 0
+        assert len(win._cameras) == 2
 
         # Verifica que o combobox reflete a lista de câmeras
         values = list(win._cb_source["values"])
@@ -45,31 +54,23 @@ def test_main_window_camera_select(tmp_path):
         assert win._preview is not None
 
         # Simula troca de câmera
-        if len(win._cameras) > 1:
-            # Seleciona uma câmera diferente da selecionada inicialmente
-            current_cb = win._cb_source.current()
-            new_cb = 0 if current_cb != 0 else 1
-            win._cb_source.current(new_cb)
-            win._on_source_changed()
-            target_idx = win._cameras[new_cb][0]
-            assert settings.camera.index == target_idx
-            mock_pipeline.set_camera_index.assert_called_with(target_idx)
-            assert win._preview.camera_index == target_idx
-
-        win._on_close()
+        current_cb = win._cb_source.current()
+        new_cb = 0 if current_cb != 0 else 1
+        win._cb_source.current(new_cb)
+        win._on_source_changed()
+        target_idx = win._cameras[new_cb][0]
+        assert settings.camera.index == target_idx
+        mock_pipeline.set_camera_index.assert_called_with(target_idx)
+        assert win._preview.camera_index == target_idx
     finally:
-        try:
-            root.destroy()
-        except Exception:
-            pass
+        win._on_close()
 
 
-def test_main_window_play_and_stop_lifecycle():
-    configure_tkinter_environment()
-    import tkinter as tk
-
-    root = tk.Tk()
-    root.withdraw()
+def test_main_window_play_and_stop_lifecycle(tk_root, monkeypatch):
+    monkeypatch.setattr(
+        "lorena.ui.main_window.list_available_cameras",
+        lambda: [(1, "Câmera 1 (RGB / Colorida)")],
+    )
 
     settings = Settings()
     mock_pipeline = MagicMock()
@@ -92,9 +93,10 @@ def test_main_window_play_and_stop_lifecycle():
         cursor=mock_cursor,
     )
 
+    win = MainWindow(tk_root, services)
     try:
-        win = MainWindow(root, services)
         assert win._preview is not None
+        win._preview.stop()
         mock_preview = MagicMock()
         win._preview = mock_preview
 
@@ -107,23 +109,12 @@ def test_main_window_play_and_stop_lifecycle():
         win._stop_tracking()
         mock_pipeline.stop.assert_called_once()
         mock_preview.start.assert_called_once()
-
-        win._on_close()
     finally:
-        try:
-            root.destroy()
-        except Exception:
-            pass
+        win._on_close()
 
 
-def test_main_window_empty_cameras_handling(monkeypatch):
-    configure_tkinter_environment()
-    import tkinter as tk
-
+def test_main_window_empty_cameras_handling(tk_root, monkeypatch):
     monkeypatch.setattr("lorena.ui.main_window.list_available_cameras", lambda: [])
-
-    root = tk.Tk()
-    root.withdraw()
 
     settings = Settings()
     mock_pipeline = MagicMock()
@@ -139,30 +130,20 @@ def test_main_window_empty_cameras_handling(monkeypatch):
         cursor=mock_cursor,
     )
 
+    win = MainWindow(tk_root, services)
     try:
-        win = MainWindow(root, services)
         assert len(win._cameras) == 0
         assert str(win._cb_source.cget("state")) == "disabled"
         assert list(win._cb_source["values"]) == ["Nenhuma câmera"]
         assert str(win._btn_play.cget("state")) == "disabled"
         assert str(win._btn_cal.cget("state")) == "disabled"
-        win._on_close()
     finally:
-        try:
-            root.destroy()
-        except Exception:
-            pass
+        win._on_close()
 
 
-def test_main_window_refresh_cameras(monkeypatch):
-    configure_tkinter_environment()
-    import tkinter as tk
-
+def test_main_window_refresh_cameras(tk_root, monkeypatch):
     cams_detected = [(0, "Câmera 0 (RGB / Colorida)")]
     monkeypatch.setattr("lorena.ui.main_window.list_available_cameras", lambda: cams_detected)
-
-    root = tk.Tk()
-    root.withdraw()
 
     settings = Settings()
     mock_pipeline = MagicMock()
@@ -178,8 +159,8 @@ def test_main_window_refresh_cameras(monkeypatch):
         cursor=mock_cursor,
     )
 
+    win = MainWindow(tk_root, services)
     try:
-        win = MainWindow(root, services)
         assert len(win._cameras) == 1
         assert win._btn_refresh is not None
 
@@ -190,21 +171,14 @@ def test_main_window_refresh_cameras(monkeypatch):
         assert len(win._cameras) == 2
         assert list(win._cb_source["values"]) == ["Câmera 0 (RGB / Colorida)", "Câmera 1: ACER HD (RGB)"]
         assert win._cb_source.current() == 0  # Preserva câmera 0 selecionada
-
-        win._on_close()
     finally:
-        try:
-            root.destroy()
-        except Exception:
-            pass
+        win._on_close()
 
 
-def test_main_window_auto_promotes_rgb_camera_over_default_ir(monkeypatch, tk_root):
+def test_main_window_auto_promotes_rgb_camera_over_default_ir(tk_root, monkeypatch):
     # Câmera 0 é IR, Câmera 1 é RGB
     cams_detected = [(1, "Câmera 1 (RGB / Colorida)"), (0, "Câmera 0 (Sensor IR ou Tampa Fechada)")]
     monkeypatch.setattr("lorena.ui.main_window.list_available_cameras", lambda: cams_detected)
-
-    root = tk_root
 
     # Configuração padrão tem index: 0 (IR)
     settings = Settings()
@@ -222,8 +196,10 @@ def test_main_window_auto_promotes_rgb_camera_over_default_ir(monkeypatch, tk_ro
         cursor=mock_cursor,
     )
 
-    win = MainWindow(root, services)
-    # Deve ter auto-promovido para Câmera 1 (RGB)
-    assert win._svc.settings.camera.index == 1
-    assert win._cb_source.current() == 0  # Índice 0 na lista é Câmera 1 (RGB)
-    win._on_close()
+    win = MainWindow(tk_root, services)
+    try:
+        # Deve ter auto-promovido para Câmera 1 (RGB)
+        assert win._svc.settings.camera.index == 1
+        assert win._cb_source.current() == 0  # Índice 0 na lista é Câmera 1 (RGB)
+    finally:
+        win._on_close()

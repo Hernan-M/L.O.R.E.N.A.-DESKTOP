@@ -62,6 +62,10 @@ class OpennessModel:
         span = max(open_ear - closed, 1e-6)
         return float(np.clip((ear - closed) / span, 0.0, 1.0))
 
+    def normalized_ear(self, ear: float, open_ear: float) -> float:
+        """Razão EAR / baseline sem saturação em closed_ratio (para detecção de piscadas)."""
+        return max(0.0, float(ear) / max(float(open_ear), 1e-6))
+
 
 class GazeFeatureExtractor:
     MIN_EYE_PX = 18.0  # olho mais estreito que isso (em px) reduz a qualidade
@@ -91,6 +95,8 @@ class GazeFeatureExtractor:
             return None
         o_left = self.openness.openness(face.left_eye.ear, self.openness.open_left)
         o_right = self.openness.openness(face.right_eye.ear, self.openness.open_right)
+        rn_left = self.openness.normalized_ear(face.left_eye.ear, self.openness.open_left)
+        rn_right = self.openness.normalized_ear(face.right_eye.ear, self.openness.open_right)
 
         ratios_l = self._ratios(face.left_eye)
         ratios_r = self._ratios(face.right_eye)
@@ -129,12 +135,12 @@ class GazeFeatureExtractor:
         acc_o = o_left + o_right
         common = dict(yaw=face.yaw, pitch=face.pitch, head_x=face.head_x, head_y=face.head_y,
                       head_z=face.head_z, face_luma=face.luma)
-
         if w_l + w_r <= 1e-6 or acc_o <= 1e-6:
-            # Olhos fechados ou sem detecção válida: devolve aberturas para máquina de estados de piscadas
+            # Olhos fechados ou sem detecção válida: devolve aberturas e razão EAR sem piso para a piscada
             return GazeFeatures(face.timestamp, float("nan"), float("nan"), face.yaw, face.pitch,
                                 face.left_eye.ear, face.right_eye.ear, o_left, o_right, 0.0,
-                                head_x=face.head_x, head_y=face.head_y, head_z=face.head_z, face_luma=face.luma)
+                                head_x=face.head_x, head_y=face.head_y, head_z=face.head_z, face_luma=face.luma,
+                                ear_norm_left=rn_left, ear_norm_right=rn_right)
 
         hl_corr = (ratios_l[0] - dh_half) if ratios_l is not None else 0.0
         vl_corr = (ratios_l[1] - dv_half) if ratios_l is not None else 0.0
@@ -172,6 +178,8 @@ class GazeFeatureExtractor:
             quality=quality,
             lid=lid_fused,
             eye_px=eye_px,
+            ear_norm_left=rn_left,
+            ear_norm_right=rn_right,
             **common,
         )
 

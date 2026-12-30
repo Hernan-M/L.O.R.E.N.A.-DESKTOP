@@ -115,13 +115,9 @@ def mock_cursor() -> RecordingMockCursor:
 # Fixtures de Interface Gráfica Tkinter (Headless & Isolada)
 # ============================================================================
 
-@pytest.fixture
-def tk_root() -> Generator:
-    """Cria e destrói de forma limpa uma raiz Tkinter em modo headless para testes de UI.
-    
-    Garante que a janela oculta seja destruída mesmo em caso de erro na asserção,
-    prevenindo vazamento de recursos na thread principal.
-    """
+@pytest.fixture(scope="session")
+def _tk_session_root() -> Generator:
+    """Mantém um único interpretador Tcl/Tk durante a sessão para evitar bugs de reinicialização no Windows."""
     configure_tkinter_environment()
     import tkinter as tk
 
@@ -136,6 +132,23 @@ def tk_root() -> Generator:
             pass
 
 
+@pytest.fixture
+def tk_root(_tk_session_root) -> Generator:
+    """Cria e destrói de forma isolada um Toplevel headless por teste sobre a raiz Tcl/Tk da sessão."""
+    import tkinter as tk
+
+    win = tk.Toplevel(_tk_session_root)
+    win.withdraw()
+    try:
+        yield win
+    finally:
+        try:
+            if win.winfo_exists():
+                win.destroy()
+        except Exception:
+            pass
+
+
 @pytest.fixture(autouse=True)
 def isolate_config_file(tmp_path, monkeypatch) -> None:
     """Garante que a execução de testes nunca altere settings/config.json no repositório."""
@@ -144,4 +157,3 @@ def isolate_config_file(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(lorena.paths, "CONFIG_FILE", temp_config)
     import lorena.ui.main_window
     monkeypatch.setattr(lorena.ui.main_window.paths, "CONFIG_FILE", temp_config)
-
