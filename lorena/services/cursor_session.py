@@ -49,8 +49,18 @@ class CursorSession:
         self._fix_radius = f.fixation_radius_deg * ppd if f.fixation_radius_deg > 0 else f.fixation_radius_px
         self._noise_ref_px = max(f.noise_ref_deg * ppd, 1.0)
         self._gate = OutlierGate(jump_px, f.confirm_frames)
-        self._euro = OneEuroFilter2D(f.min_cutoff, f.beta, f.d_cutoff)
-        self._stabilizer = FixationStabilizer(self._fix_radius)
+        self._euro = OneEuroFilter2D(
+            f.min_cutoff,
+            f.beta,
+            f.d_cutoff,
+            isotropic=getattr(f, "isotropic_smoothing", True),
+        )
+        self._stabilizer = FixationStabilizer(
+            self._fix_radius,
+            smooth=getattr(f, "smooth_deadzone", False),
+            break_mult=getattr(f, "break_deadzone_mult", 2.5),
+            catchup_rate=getattr(f, "catchup_rate", 0.25),
+        )
         self._dwell = DwellClicker(settings.tracking.dwell_s)
         self._blink = BlinkDetector(settings.blink)
         self._magnifier = MagnifierController(settings.magnifier, screen_size=mapper.screen_size) if getattr(settings, "magnifier", None) else None
@@ -66,6 +76,10 @@ class CursorSession:
         self._euro_hx = OneEuroFilter(min_cutoff=1.0, beta=0.10, d_cutoff=1.0)
         self._euro_hy = OneEuroFilter(min_cutoff=1.0, beta=0.10, d_cutoff=1.0)
         self._euro_lid = OneEuroFilter(min_cutoff=1.5, beta=0.20, d_cutoff=1.0)
+        self._blink_freeze_frames = 0
+        self._freeze_confirm_frames = getattr(f, "freeze_confirm_frames", 2)
+        self._buf_euro = np.zeros(2, dtype=float)
+        self._buf_dispatch = np.zeros(2, dtype=float)
         # --- cabeça / ruído / luz ---
         self._prev: GazeFeatures | None = None
         self._hold_until = 0.0
@@ -110,6 +124,7 @@ class CursorSession:
         self._last_euro_t = None
         self._saccade_dir = None
         self._last_dispatch = None
+        self._blink_freeze_frames = 0
 
     def on_frame(self, f: GazeFeatures | None, t: float) -> SessionStatus:
         mode = self._s.tracking.click_mode
@@ -144,13 +159,21 @@ class CursorSession:
 
         # --- congelamento durante o gesto ----------------------------------
         if self._blink.freeze:
-            if self._frozen_at is None:
+            self._blink_freeze_frames += 1
+            freeze_elapsed = t - getattr(self._blink, "_t0", t)
+            confirmed = (self._blink_freeze_frames >= self._freeze_confirm_frames) or (freeze_elapsed >= 0.050)
+            if confirmed and self._frozen_at is None:
                 self._frozen_at = self._history.at(t - self._s.blink.freeze_rollback_s)
                 if self._frozen_at is not None:
                     self._cursor.move_to(self._frozen_at)
             return SessionStatus(self._state, 0.0, None, magnifier=self._last_mag_status)
+        self._blink_freeze_frames = 0
 
         if event is not None:
+            # Fallback de rollback se ainda não congelado (ex.: quedas de FPS ou gesto rápido)
+            if self._frozen_at is None:
+                self._frozen_at = self._history.at(t - self._s.blink.freeze_rollback_s)
+
             # Se a lupa estiver ativa no momento do clique (Zoom-and-Click):
             if (self._magnifier is not None and self._magnifier.state is MagnifierState.ACTIVE
                     and getattr(self._s.magnifier, "mode", "zoom_and_click") == "zoom_and_click"):
@@ -202,7 +225,7 @@ class CursorSession:
             shift = self._mapper.pose_shift(prev, f_clean) if prev is not None else None
             if shift is not None:
                 self._gate.apply_shift(shift)
-            self._vel_filtered = np.zeros(2, dtype=float)
+            self._vel_filtered.fill(0.0)
             self._last_euro_p = None
             self._last_euro_t = None
             return SessionStatus(self._state, 0.0, event, hint)
@@ -211,7 +234,7 @@ class CursorSession:
         self._update_noise(p_raw)
         shift = self._mapper.pose_shift(prev, f_clean) if prev is not None else None
         p_gate = self._gate(p_raw, shift)
-        p_euro = self._euro(p_gate, t)
+        p_euro = self._euro(p_gate, t, out=self._buf_euro)
 
         # Projeção preditiva cinemática calculada sobre p_euro com amortecimento de frenagem (D4):
         v_lead = np.zeros(2, dtype=float)
@@ -341,7 +364,7 @@ class CursorSession:
         if self._last_raw is not None:
             delta = float(np.linalg.norm(p_raw - self._last_raw))
             # Ignora saltos de sacada (> 0.5 * jump_px)
-            jump_lim = 0.5 * (flt.jump_deg * deg_to_px(1.0, DEFAULT_PITCH_MM, flt.viewing_distance_mm) if flt.jump_deg > 0 else flt.jump_px)
+            jump_lim = 0.5 * self._gate.jump_px
             if delta <= jump_lim:
                 self._jitter.append(delta)
         self._last_raw = p_raw
