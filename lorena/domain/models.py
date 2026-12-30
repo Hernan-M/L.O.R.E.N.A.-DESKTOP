@@ -6,8 +6,10 @@ não espelhado, portanto os índices do MediaPipe já são anatômicos.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
 import numpy as np
 
@@ -97,6 +99,40 @@ class GestureEvent(str, Enum):
     RIGHT_CLICK = "right_click"
     TOGGLE_PAUSE = "toggle_pause"
     DWELL_CLICK = "dwell_click"
+    TOGGLE_MAGNIFIER = "toggle_magnifier"
+
+
+@dataclass(frozen=True, slots=True)
+class UITarget:
+    """Retângulo semântico clicável descoberto na tela (ex.: Windows UI Automation)."""
+
+    left: int
+    top: int
+    right: int
+    bottom: int
+    name: str = ""
+    control_type: str = "button"
+
+    @property
+    def width(self) -> int:
+        return max(0, self.right - self.left)
+
+    @property
+    def height(self) -> int:
+        return max(0, self.bottom - self.top)
+
+    @property
+    def center(self) -> tuple[float, float]:
+        return ((self.left + self.right) / 2.0, (self.top + self.bottom) / 2.0)
+
+    def contains(self, x: float, y: float) -> bool:
+        return self.left <= x <= self.right and self.top <= y <= self.bottom
+
+    def distance_to_point(self, x: float, y: float) -> float:
+        """Distância Euclidiana até a borda mais próxima (0.0 se o ponto estiver dentro)."""
+        dx = max(self.left - x, 0.0, x - self.right)
+        dy = max(self.top - y, 0.0, y - self.bottom)
+        return math.hypot(dx, dy)
 
 
 @dataclass(frozen=True, slots=True)

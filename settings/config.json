@@ -1,9 +1,10 @@
 {
   "camera": {
-    "index": 1,
+    "index": 0,
     "width": 1280,
     "height": 720,
     "fps": 30,
+    "rotation": 90,
     "exposure_control": "off",
     "target_face_luma": 120.0
   },
@@ -77,7 +78,8 @@
     "ear_reopen_ratio": 0.6,
     "asymmetry_ratio": 1.35,
     "both_confirm_frames": 3,
-    "asymmetry_floor": 0.05
+    "asymmetry_floor": 0.05,
+    "other_eye_magnifier": true
   },
   "tracking": {
     "click_mode": "wink",
@@ -89,15 +91,20 @@
   },
   "magnifier": {
     "enabled": true,
+    "trigger_mode": "wink_other",
     "trigger_dwell_s": 1.0,
     "charge_dwell_s": 0.7,
     "aim_dwell_s": 0.7,
-    "zoom_factor": 2.2,
-    "lens_radius_px": 160,
-    "ease_duration_ms": 220,
-    "escape_margin_px": 70.0,
-    "live_refresh_hz": 10.0,
+    "zoom_factor": 2.0,
+    "lens_radius_px": 220,
+    "ease_duration_ms": 180,
+    "escape_margin_px": 110.0,
+    "escape_hold_s": 0.85,
+    "wide_saccade_confirm_frames": 3,
+    "live_refresh_hz": 0.0,
     "escape_velocity_px_s": 120.0,
+    "semantic_snap": true,
+    "snap_radius_px": 42.0,
     "mode": "zoom_and_click"
   },
   "profile": "default"

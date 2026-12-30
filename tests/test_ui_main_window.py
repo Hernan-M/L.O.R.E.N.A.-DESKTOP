@@ -2,7 +2,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from lorena.config import Settings
-from lorena.infra.platform import configure_tkinter_environment
 from lorena.ui.main_window import AppServices, MainWindow
 
 
@@ -203,3 +202,48 @@ def test_main_window_auto_promotes_rgb_camera_over_default_ir(tk_root, monkeypat
         assert win._cb_source.current() == 0  # Índice 0 na lista é Câmera 1 (RGB)
     finally:
         win._on_close()
+
+
+@pytest.mark.ui
+def test_main_window_rotate_camera_control(tk_root, monkeypatch):
+    monkeypatch.setattr(
+        "lorena.ui.main_window.list_available_cameras",
+        lambda: [(0, "Câmera 0 (RGB / Colorida)")],
+    )
+
+    settings = Settings()
+    mock_pipeline = MagicMock()
+    mock_repo = MagicMock()
+    mock_repo.load.return_value = None
+    mock_cursor = MagicMock()
+
+    services = AppServices(
+        settings=settings,
+        screen=(1920, 1080),
+        pipeline=mock_pipeline,
+        repository=mock_repo,
+        cursor=mock_cursor,
+    )
+
+    win = MainWindow(tk_root, services)
+    try:
+        assert win._btn_rotate is not None
+        assert win._preview is not None
+        assert "0°" in str(win._btn_rotate.cget("text"))
+        assert win._preview.rotation == 0
+
+        for expected in (90, 180, 270, 0):
+            win._on_rotate_camera()
+            assert settings.camera.rotation == expected
+            assert win._preview.rotation == expected
+            assert f"{expected}°" in str(win._btn_rotate.cget("text"))
+            mock_pipeline.set_camera_rotation.assert_called_with(expected)
+
+        # Desabilita durante operação ativa e reabilita ao finalizar
+        win._set_busy(True)
+        assert "disabled" in win._btn_rotate.state()
+        win._set_busy(False)
+        assert "disabled" not in win._btn_rotate.state()
+    finally:
+        win._on_close()
+

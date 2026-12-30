@@ -16,12 +16,39 @@ import numpy as np
 from PIL import Image, ImageTk
 
 from lorena.ui import theme
+from lorena.vision.camera import normalize_rotation, rotate_frame
 
 log = logging.getLogger(__name__)
 
 DEFAULT_WIDTH = 160
 DEFAULT_HEIGHT = 120
 POLL_INTERVAL_MS = 60  # ~16 FPS de atualização na interface
+_SURFACE_RGB = (17, 38, 56)
+
+
+def prepare_preview_frame(
+    frame: np.ndarray,
+    width: int,
+    height: int,
+    rotation: int = 0,
+) -> np.ndarray:
+    """Rotaciona, ajusta preservando proporção (letterbox), espelha e converte BGR->RGB."""
+    rotated = rotate_frame(frame, rotation)
+    src_h, src_w = rotated.shape[:2]
+    if src_h == 0 or src_w == 0:
+        return np.full((height, width, 3), _SURFACE_RGB, dtype=np.uint8)
+    scale = min(width / src_w, height / src_h)
+    new_w = max(1, min(width, int(round(src_w * scale))))
+    new_h = max(1, min(height, int(round(src_h * scale))))
+    resized = cv2.resize(rotated, (new_w, new_h))
+    rgb = cv2.cvtColor(cv2.flip(resized, 1), cv2.COLOR_BGR2RGB)
+    if new_w == width and new_h == height:
+        return rgb
+    canvas = np.full((height, width, 3), _SURFACE_RGB, dtype=np.uint8)
+    y0 = (height - new_h) // 2
+    x0 = (width - new_w) // 2
+    canvas[y0:y0 + new_h, x0:x0 + new_w] = rgb
+    return canvas
 
 
 @contextlib.contextmanager
@@ -55,11 +82,13 @@ class CameraPreview(Frame):
         width: int = DEFAULT_WIDTH,
         height: int = DEFAULT_HEIGHT,
         style: str = "Card.TFrame",
+        rotation: int = 0,
     ) -> None:
         super().__init__(parent, style=style)
         self._camera_index = camera_index
         self._width = width
         self._height = height
+        self._rotation = normalize_rotation(rotation)
 
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -90,6 +119,17 @@ class CameraPreview(Frame):
     @property
     def camera_index(self) -> int:
         return self._camera_index
+
+    @property
+    def rotation(self) -> int:
+        with self._lock:
+            return self._rotation
+
+    def set_rotation(self, degrees: int) -> None:
+        """Altera a rotação do preview em tempo real sem reiniciar a câmera."""
+        normalized = normalize_rotation(degrees)
+        with self._lock:
+            self._rotation = normalized
 
     def set_camera_index(self, index: int) -> None:
         """Altera a câmera exibida no preview."""
@@ -221,10 +261,9 @@ class CameraPreview(Frame):
                     ok, frame = False, None
                 if ok and frame is not None:
                     frame_failures = 0
-                    # Redimensiona antes do flip para reduzir operações de memória em 92%
-                    resized = cv2.resize(frame, (self._width, self._height))
-                    mirrored = cv2.flip(resized, 1)
-                    rgb = cv2.cvtColor(mirrored, cv2.COLOR_BGR2RGB)
+                    with self._lock:
+                        rotation = self._rotation
+                    rgb = prepare_preview_frame(frame, self._width, self._height, rotation)
                     with self._lock:
                         self._latest_rgb = rgb
                 else:

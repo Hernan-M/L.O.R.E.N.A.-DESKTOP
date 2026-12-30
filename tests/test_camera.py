@@ -2,7 +2,13 @@ import pytest
 from unittest.mock import MagicMock
 
 from lorena.config import CameraSettings
-from lorena.vision.camera import Camera, CameraError, list_available_cameras
+from lorena.vision.camera import (
+    Camera,
+    CameraError,
+    list_available_cameras,
+    normalize_rotation,
+    rotate_frame,
+)
 from lorena.services.tracking_pipeline import TrackingPipeline
 
 
@@ -290,5 +296,126 @@ def test_list_available_cameras_early_break(monkeypatch):
     assert 1 in tested_indices
     assert 2 not in tested_indices
     assert 3 not in tested_indices
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (0, 0),
+        (90, 90),
+        (180, 180),
+        (270, 270),
+        (360, 0),
+        (-90, 270),
+    ],
+    ids=["0deg", "90deg", "180deg", "270deg", "360-wraps", "neg90-wraps"],
+)
+def test_normalize_rotation_valid(raw, expected):
+    assert normalize_rotation(raw) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "invalid",
+    [45, -15, True, False, "90"],
+    ids=["45deg", "neg15deg", "bool-true", "bool-false", "str-90"],
+)
+def test_normalize_rotation_invalid_raises(invalid):
+    with pytest.raises(ValueError, match="Rotação inválida"):
+        normalize_rotation(invalid)
+
+
+@pytest.mark.unit
+def test_camera_settings_rotation_validation():
+    assert CameraSettings(rotation=-90).rotation == 270
+    assert CameraSettings(rotation=45).rotation == 0  # type: ignore[arg-type]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "degrees,expected_shape,expected_tl",
+    [
+        (0, (2, 3, 3), 1),
+        (90, (3, 2, 3), 4),
+        (180, (2, 3, 3), 6),
+        (270, (3, 2, 3), 3),
+    ],
+    ids=["0deg-bypass", "90deg-cw", "180deg", "270deg-ccw"],
+)
+def test_rotate_frame_orientation_and_bypass(degrees, expected_shape, expected_tl):
+    import numpy as np
+
+    frame = np.arange(1, 7, dtype=np.uint8).reshape(2, 3, 1)
+    frame = np.repeat(frame, 3, axis=2)
+
+    out = rotate_frame(frame, degrees)
+    if degrees == 0:
+        assert out is frame
+    assert out.shape == expected_shape
+    assert int(out[0, 0, 0]) == expected_tl
+
+
+@pytest.mark.unit
+def test_camera_set_rotation_idle_and_while_open():
+    cam_cfg = CameraSettings(index=0, rotation=0)
+    cam = Camera(cam_cfg)
+
+    cam.set_rotation(90)
+    assert cam_cfg.rotation == 90
+
+    cam._cap = MagicMock()
+    with pytest.raises(CameraError, match="Não é possível alterar a rotação"):
+        cam.set_rotation(180)
+
+
+@pytest.mark.unit
+def test_camera_reads_rotated_frame_sync_and_threaded(monkeypatch):
+    import numpy as np
+
+    frame = np.arange(1, 7, dtype=np.uint8).reshape(2, 3, 1)
+    frame = np.repeat(frame, 3, axis=2)
+
+    # Fallback síncrono
+    cam_sync = Camera(CameraSettings(index=0, rotation=90))
+    mock_cap = MagicMock()
+    mock_cap.read.return_value = (True, frame)
+    cam_sync._cap = mock_cap
+    out_sync = cam_sync.read()
+    assert out_sync is not None
+    assert out_sync.shape == (3, 2, 3)
+    assert int(out_sync[0, 0, 0]) == 4
+
+    # Captura em thread dedicada
+    cam_async = Camera(CameraSettings(index=0, rotation=180))
+    mock_cap_async = MagicMock()
+    mock_cap_async.isOpened.return_value = True
+    mock_cap_async.read.return_value = (True, frame)
+    mock_cap_async.get.return_value = 30.0
+    monkeypatch.setattr("cv2.VideoCapture", lambda *args, **kwargs: mock_cap_async)
+
+    cam_async.open()
+    try:
+        out_async = cam_async.read(timeout=0.3)
+        assert out_async is not None
+        assert out_async.shape == (2, 3, 3)
+        assert int(out_async[0, 0, 0]) == 6
+    finally:
+        cam_async.release()
+
+
+@pytest.mark.unit
+def test_tracking_pipeline_set_camera_rotation():
+    cam_cfg = CameraSettings(index=0, rotation=0)
+    cam = Camera(cam_cfg)
+    pipeline = TrackingPipeline(
+        camera=cam,
+        detector_factory=MagicMock(),
+        extractor=MagicMock(),
+    )
+
+    pipeline.set_camera_rotation(270)
+    assert cam_cfg.rotation == 270
+
 
 

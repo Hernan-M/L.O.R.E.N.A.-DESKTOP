@@ -65,6 +65,21 @@ def apply(style: Style | None = None) -> Style:
         background=[("pressed", "!focus", "#1f4a6b"), ("active", "#225175"), ("disabled", "#0f2334")],
     )
 
+    # Botão Compacto (controles utilitários do card)
+    style.configure(
+        "Compact.TButton",
+        padding=(10, 5),
+        font=(FONT, 9, "bold"),
+        foreground="#dcebf7",
+        background="#183b54",
+        relief="flat",
+    )
+    style.map(
+        "Compact.TButton",
+        foreground=[("pressed", FG), ("active", FG), ("disabled", "#6c8194")],
+        background=[("pressed", "!focus", "#1f4a6b"), ("active", "#225175"), ("disabled", "#0f2334")],
+    )
+
     # Seletor Combobox
     style.configure(
         "TCombobox",

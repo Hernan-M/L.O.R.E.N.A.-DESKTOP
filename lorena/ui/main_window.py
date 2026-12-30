@@ -15,10 +15,11 @@ from lorena.config import Settings
 from lorena.domain.models import FrameResult
 from lorena.infra.calibration_repo import CalibrationProfile, CalibrationRepository
 from lorena.infra.platform import screen_pixel_pitch_mm
+from lorena.infra.ui_targets import UITargetProvider
 from lorena.mapping.gaze_mapper import GazeMapper
-from lorena.services.calibration import CalibrationSession, Phase, calibration_targets, grid_targets
+from lorena.services.calibration import CalibrationSession, Phase, calibration_targets
 from lorena.services.cursor import Cursor
-from lorena.services.cursor_session import CursorSession
+from lorena.services.cursor_session import CursorSession, SessionContext
 from lorena.services.tracking_pipeline import TrackingPipeline
 from lorena.ui import theme
 from lorena.ui.calibration_view import CalibrationView
@@ -40,6 +41,7 @@ class AppServices:
     pipeline: TrackingPipeline
     repository: CalibrationRepository
     cursor: Cursor
+    target_provider: UITargetProvider | None = None
 
 
 class MainWindow:
@@ -47,11 +49,13 @@ class MainWindow:
         self._root = root
         self._svc = services
         self._profile: CalibrationProfile | None = None
+        self._session: CursorSession | None = None
         self._listener: Callable[[FrameResult], None] | None = None
         self._overlay = StatusOverlay(root, services.screen)
         self._lens = MagnifierLens(root, services.screen, services.settings.magnifier)
         self._cameras: list[tuple[int, str]] = []
         self._cb_source: Combobox | None = None
+        self._btn_rotate: Button | None = None
         self._preview: CameraPreview | None = None
         self._build()
         self._load_profile()
@@ -184,8 +188,25 @@ class MainWindow:
         right_col.pack(side="right")
 
         Label(right_col, text="PRÉ-VISUALIZAÇÃO", style="CardHeader.TLabel").pack(anchor="center", pady=(0, 6))
-        self._preview = CameraPreview(right_col, camera_index=current_idx, width=180, height=135, style="Card.TFrame")
+        self._preview = CameraPreview(
+            right_col,
+            camera_index=current_idx,
+            width=180,
+            height=135,
+            style="Card.TFrame",
+            rotation=self._svc.settings.camera.rotation,
+        )
         self._preview.pack(anchor="center")
+
+        self._btn_rotate = Button(
+            right_col,
+            text=self._rotation_label(self._svc.settings.camera.rotation),
+            style="Compact.TButton",
+            command=self._on_rotate_camera,
+            cursor="hand2",
+            state="normal" if self._cameras else "disabled",
+        )
+        self._btn_rotate.pack(anchor="center", pady=(8, 0))
 
         # Painel de Ações
         buttons = Frame(container, style="TFrame")
@@ -218,7 +239,7 @@ class MainWindow:
         footer.pack()
         Label(
             footer,
-            text="Dica: Pressione ESC para sair do rastreio • Pisque o olho esquerdo para clicar",
+            text="Dica: ESC sai • Olho esquerdo clica • Olho direito abre/fecha a Lupa",
             style="Hint.TLabel",
         ).pack()
 
@@ -270,8 +291,35 @@ class MainWindow:
         state = ["disabled"] if busy else ["!disabled"]
         self._btn_play.state(state)
         self._btn_cal.state(state)
+        if self._btn_rotate is not None:
+            self._btn_rotate.state(state)
         if self._cb_source is not None:
             self._cb_source.configure(state="disabled" if busy else "readonly")
+
+    @staticmethod
+    def _rotation_label(degrees: int) -> str:
+        return f"↻  Girar ({degrees}°)"
+
+    def _save_settings(self) -> None:
+        try:
+            self._svc.settings.save(paths.CONFIG_FILE)
+        except OSError as exc:
+            log.warning("Falha ao salvar configuração: %s", exc)
+
+    def _on_rotate_camera(self) -> None:
+        """Rotaciona a imagem da câmera em passos horários de 90° e persiste a configuração."""
+        next_deg = (self._svc.settings.camera.rotation + 90) % 360
+        try:
+            self._svc.pipeline.set_camera_rotation(next_deg)
+        except RuntimeError as exc:
+            messagebox.showwarning("Aviso", str(exc))
+            return
+        self._svc.settings.camera.rotation = next_deg  # type: ignore[assignment]
+        if self._preview is not None:
+            self._preview.set_rotation(next_deg)
+        if self._btn_rotate is not None:
+            self._btn_rotate.configure(text=self._rotation_label(next_deg))
+        self._save_settings()
 
     def _on_source_changed(self, _event=None) -> None:
         if self._cb_source is None or not self._cameras:
@@ -332,6 +380,8 @@ class MainWindow:
             btn_state = "normal" if self._cameras else "disabled"
             self._btn_play.configure(state=btn_state)
             self._btn_cal.configure(state=btn_state)
+            if self._btn_rotate is not None:
+                self._btn_rotate.configure(state=btn_state)
 
     # ------------------------------------------------------------------- play
     def _on_play(self) -> None:
@@ -348,8 +398,11 @@ class MainWindow:
             self._profile.mapper,
             self._svc.cursor,
             self._svc.settings,
-            calibration_luma=self._profile.calibration_luma,
-            pixel_pitch_mm=pitch_mm,
+            SessionContext(
+                calibration_luma=self._profile.calibration_luma,
+                pixel_pitch_mm=pitch_mm,
+                target_provider=self._svc.target_provider,
+            ),
         )
         # Encerra o preview; Camera.open() já realiza retries com backoff em segundo plano
         if self._preview is not None:
@@ -357,10 +410,12 @@ class MainWindow:
         try:
             self._svc.pipeline.start(session, stop_on_escape=True)
         except RuntimeError as exc:
+            session.close()
             if self._preview is not None:
                 self._preview.start()
             messagebox.showerror("Erro", str(exc))
             return
+        self._session = session
         self._listener = self._on_tracking_result
         self._set_busy(True)
         self._overlay.show()
@@ -377,9 +432,15 @@ class MainWindow:
             if self._lens is not None and result.status is not None:
                 self._lens.update(result.status.magnifier)
 
+    def _close_active_session(self) -> None:
+        if self._session is not None:
+            self._session.close()
+            self._session = None
+
     def _stop_tracking(self) -> None:
         self._listener = None
         self._svc.pipeline.stop()
+        self._close_active_session()
         self._overlay.hide()
         if self._lens is not None:
             self._lens.hide()
@@ -478,4 +539,5 @@ class MainWindow:
         if self._preview is not None:
             self._preview.stop()
         self._svc.pipeline.stop()
+        self._close_active_session()
         self._root.destroy()

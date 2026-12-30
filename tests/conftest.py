@@ -8,11 +8,9 @@ Fornece fixtures canônicas e padronizadas para:
 """
 
 from typing import Generator
-from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from lorena.config import Settings
 from lorena.domain.models import CalibrationSample, GazeFeatures
 from lorena.infra.platform import configure_tkinter_environment
 from lorena.services.cursor import Cursor

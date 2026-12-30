@@ -10,6 +10,30 @@ from lorena.config import CameraSettings
 
 log = logging.getLogger(__name__)
 
+VALID_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
+_ROTATE_CODES: dict[int, int] = {
+    90: cv2.ROTATE_90_CLOCKWISE,
+    180: cv2.ROTATE_180,
+    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+}
+
+
+def normalize_rotation(degrees: int) -> int:
+    """Valida e normaliza a rotação da câmera para {0, 90, 180, 270}."""
+    if isinstance(degrees, bool) or not isinstance(degrees, int) or degrees % 90 != 0:
+        raise ValueError(f"Rotação inválida: {degrees!r}. Use múltiplos de 90 graus.")
+    return degrees % 360
+
+
+def rotate_frame(frame: np.ndarray, degrees: int) -> np.ndarray:
+    """Rotaciona o frame em passos horários de 90° (bypass em 0° sem cópia)."""
+    if degrees == 0 and not isinstance(degrees, bool):
+        return frame
+    normalized = normalize_rotation(degrees)
+    if normalized == 0:
+        return frame
+    return cv2.rotate(frame, _ROTATE_CODES[normalized])
+
 
 class CameraError(RuntimeError):
     pass
@@ -149,8 +173,10 @@ class Camera:
                 ok, frame = False, None
 
             if ok and frame is not None:
+                rotation = self._s.rotation
+                processed = rotate_frame(frame, rotation) if rotation else frame.copy()
                 with self._frame_lock:
-                    self._latest_frame = frame.copy()
+                    self._latest_frame = processed
                     self._read_failures = 0
                 self._has_new_frame.set()
             else:
@@ -170,7 +196,9 @@ class Camera:
         if self._thread is None or not self._thread.is_alive():
             try:
                 ok, frame = self._cap.read()
-                return frame if ok and frame is not None else None
+                if not ok or frame is None:
+                    return None
+                return rotate_frame(frame, self._s.rotation)
             except Exception:
                 return None
 
@@ -210,6 +238,13 @@ class Camera:
             raise CameraError("Não é possível alterar a fonte com a câmera aberta.")
         self._s.index = index
         log.info("Câmera: índice alterado para %d", index)
+
+    def set_rotation(self, degrees: int) -> None:
+        if self._cap is not None:
+            raise CameraError("Não é possível alterar a rotação com a câmera aberta.")
+        normalized = normalize_rotation(degrees)
+        self._s.rotation = normalized  # type: ignore[assignment]
+        log.info("Câmera: rotação alterada para %d°", normalized)
 
     def __enter__(self) -> "Camera":
         self.open()

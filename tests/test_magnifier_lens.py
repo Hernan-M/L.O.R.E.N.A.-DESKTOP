@@ -5,10 +5,11 @@ import numpy as np
 import pytest
 
 from lorena.config import MagnifierSettings
+from lorena.domain.models import UITarget
 from lorena.infra import platform
 from lorena.mapping.filters import FixationStabilizer
 from lorena.services.magnifier_controller import MagnifierController, MagnifierState, MagnifierStatus
-from lorena.ui.magnifier_lens import MagnifierLens, compute_lens_reticle_pos
+from lorena.ui.magnifier_lens import MagnifierLens, compute_lens_reticle_pos, project_rect_to_lens
 
 
 class _RecordingScreenCapture:
@@ -55,7 +56,13 @@ class _RecordingScreenCapture:
     ],
 )
 def test_magnifier_reticle_exact_alignment_corners_and_center(screen_size, corner, gaze, zoom):
-    settings = MagnifierSettings(enabled=True, trigger_dwell_s=0.5, zoom_factor=zoom, lens_radius_px=160)
+    settings = MagnifierSettings(
+        enabled=True,
+        trigger_mode="dwell",
+        trigger_dwell_s=0.5,
+        zoom_factor=zoom,
+        lens_radius_px=160,
+    )
     controller = MagnifierController(settings, screen_size=screen_size)
     stabilizer = FixationStabilizer(radius_px=45.0)
 
@@ -222,5 +229,67 @@ def test_magnifier_lens_rapid_open_close_thrashing_no_dangling_timers(tk_root, m
         assert lens._anim_job is None
         assert lens._live_job is None
         assert not lens.is_visible
+    finally:
+        lens.hide()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "roi_center,target,zoom,expected",
+    [
+        ((960.0, 540.0), UITarget(940, 520, 980, 560, "OK", "button"), 2.0, (180.0, 180.0, 260.0, 260.0)),
+        ((110.0, 110.0), UITarget(10, 10, 60, 40, "Iniciar", "button"), 2.0, (20.0, 20.0, 120.0, 80.0)),
+    ],
+    ids=["center-z2.0", "corner-tl-z2.0"],
+)
+def test_project_rect_to_lens_coordinates(roi_center, target, zoom, expected):
+    status = MagnifierStatus(
+        state=MagnifierState.ACTIVE,
+        center=roi_center,
+        roi_center=roi_center,
+        zoom_factor=zoom,
+        lens_radius_px=220,
+    )
+    rect = project_rect_to_lens(target, status, diameter=440)
+    assert rect is not None
+    assert np.allclose(rect, expected, atol=1e-3)
+
+
+@pytest.mark.ui
+def test_magnifier_lens_applies_click_through_and_draws_semantic_targets(tk_root, monkeypatch):
+    click_through_calls: list[int] = []
+    monkeypatch.setattr(platform, "exclude_window_from_capture", lambda _hwnd: True)
+    monkeypatch.setattr(
+        platform,
+        "enable_window_click_through",
+        lambda hwnd: (click_through_calls.append(hwnd) or True),
+    )
+
+    capture = _RecordingScreenCapture()
+    settings = MagnifierSettings(enabled=True, lens_radius_px=220, zoom_factor=2.0, ease_duration_ms=80)
+    lens = MagnifierLens(tk_root, (1920, 1080), settings=settings, screen_capture=capture)
+    try:
+        assert len(click_through_calls) == 1
+        btn_ok = UITarget(940, 520, 1000, 560, "Confirmar envio da mensagem longa", "button")
+        btn_cancel = UITarget(1010, 520, 1050, 560, "", "button")
+        active = MagnifierStatus(
+            state=MagnifierState.ACTIVE,
+            center=(960.0, 540.0),
+            roi_center=(960.0, 540.0),
+            window_pos=(740, 320),
+            real_target=(970.0, 540.0),
+            zoom_factor=2.0,
+            lens_radius_px=220,
+            targets=(btn_ok, btn_cancel),
+            snapped_target=btn_ok,
+        )
+        lens.update(active)
+        assert len(click_through_calls) == 2
+
+        lens._cancel_animation()
+        lens._is_opening = False
+        lens._is_fully_open = True
+        lens._redraw_active(active)
+        assert len(lens._canvas.find_all()) >= 5
     finally:
         lens.hide()

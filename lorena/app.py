@@ -13,6 +13,7 @@ import tkinter as tk
 from lorena import paths
 from lorena.config import Settings
 from lorena.infra.calibration_repo import CalibrationRepository
+from lorena.infra.ui_targets import Win32UIATargetProvider
 from lorena.services.cursor import Win32Cursor
 from lorena.services.tracking_pipeline import TrackingPipeline
 from lorena.ui.main_window import AppServices, MainWindow
@@ -53,6 +54,7 @@ def main() -> None:
         pipeline=pipeline,
         repository=CalibrationRepository(paths.CALIBRATION_DIR),
         cursor=Win32Cursor(),
+        target_provider=Win32UIATargetProvider(),
     )
     root = tk.Tk()
     MainWindow(root, services)

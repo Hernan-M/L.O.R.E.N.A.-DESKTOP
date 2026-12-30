@@ -19,8 +19,16 @@ class CameraSettings:
     width: int = 1280
     height: int = 720
     fps: int = 30
+    rotation: Literal[0, 90, 180, 270] = 0                 # rotação horária do frame em graus (0, 90, 180, 270)
     exposure_control: Literal["auto", "off"] = "off"   # desligado por padrão para evitar flashes/sparks no sensor da câmera
     target_face_luma: float = 120.0                       # luminância alvo do rosto (0-255)
+
+    def __post_init__(self) -> None:
+        if isinstance(self.rotation, bool) or not isinstance(self.rotation, int) or self.rotation % 90 != 0:
+            log.warning("Rotação de câmera inválida (%r); usando 0°.", self.rotation)
+            self.rotation = 0
+        else:
+            self.rotation = self.rotation % 360  # type: ignore[assignment]
 
 
 @dataclass
@@ -103,6 +111,7 @@ class BlinkSettings:
     asymmetry_ratio: float = 1.35      # razão outro/clique mínima para distinguir wink de blink
     both_confirm_frames: int = 3       # frames consecutivos sem assimetria para converter wink -> both
     asymmetry_floor: float = 0.05      # piso do denominador para evitar divisão por zero
+    other_eye_magnifier: bool = True   # piscar o olho oposto abre/fecha a lupa sob demanda
 
 
 @dataclass
@@ -118,15 +127,20 @@ class TrackingSettings:
 @dataclass
 class MagnifierSettings:
     enabled: bool = True
-    trigger_dwell_s: float = 1.0       # Tempo de fixação contínua para abrir a lupa
-    charge_dwell_s: float = 0.7        # Início do anel de pré-ativação da lupa
-    aim_dwell_s: float = 0.7           # Dwell dedicado de mira dentro da lente
-    zoom_factor: float = 2.2           # Fator de ampliação (2.0x a 3.0x)
-    lens_radius_px: int = 160          # Raio da lente expandido (diâmetro 320 px, +51% em área)
-    ease_duration_ms: int = 220        # Duração suave de ease-in/ease-out em ms
-    escape_margin_px: float = 70.0     # Tolerância fora da lente para fechar
-    live_refresh_hz: float = 10.0      # Taxa de atualização ao vivo (10 Hz = 100 ms)
-    escape_velocity_px_s: float = 120.0# Escape imediato por sacada rápida
+    trigger_mode: Literal["wink_other", "dwell", "manual"] = "wink_other"
+    trigger_dwell_s: float = 1.0       # Tempo de fixação contínua (apenas se trigger_mode="dwell")
+    charge_dwell_s: float = 0.7        # Início do anel de pré-ativação (apenas se trigger_mode="dwell")
+    aim_dwell_s: float = 0.7           # Dwell dedicado de mira dentro da lente (modo dwell/both)
+    zoom_factor: float = 2.0           # Fator de ampliação equilibrado para ROI ampla
+    lens_radius_px: int = 220          # Diâmetro 440 px → ROI real 220×220 px (+130% em área)
+    ease_duration_ms: int = 180        # Duração suave de ease-in/ease-out em ms
+    escape_margin_px: float = 110.0    # Tolerância fora da lente antes de iniciar contagem de escape
+    escape_hold_s: float = 0.85        # Permanência fora da lente para fechar
+    wide_saccade_confirm_frames: int = 3  # Evita fechamento por spike isolado de 1 frame
+    live_refresh_hz: float = 0.0       # 0 = snapshot limpo sem overhead contínuo (configurável > 0)
+    escape_velocity_px_s: float = 120.0
+    semantic_snap: bool = True         # Destaque e snap magnético via Windows UI Automation
+    snap_radius_px: float = 42.0       # Raio magnético em pixels reais da tela
     mode: Literal["zoom_and_click", "inspect"] = "zoom_and_click"
 
 

@@ -50,6 +50,11 @@ class TrackingPipeline:
             raise RuntimeError("Não é possível alterar a fonte durante o rastreio.")
         self._camera.set_index(index)
 
+    def set_camera_rotation(self, degrees: int) -> None:
+        if self.running:
+            raise RuntimeError("Não é possível alterar a rotação durante o rastreio.")
+        self._camera.set_rotation(degrees)
+
     def start(self, consumer: FrameConsumer | None = None, stop_on_escape: bool = False) -> None:
         if self.running:
             raise RuntimeError("Pipeline já está em execução.")

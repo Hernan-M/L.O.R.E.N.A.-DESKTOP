@@ -44,6 +44,7 @@ def test_ease_functions_bounds_and_monotonicity():
 def test_magnifier_state_machine_charging_and_active():
     settings = MagnifierSettings(
         enabled=True,
+        trigger_mode="dwell",
         charge_dwell_s=1.0,
         trigger_dwell_s=1.5,
         zoom_factor=2.2,
@@ -103,8 +104,10 @@ def test_magnifier_coordinate_remapping():
 def test_magnifier_escape_behavior():
     settings = MagnifierSettings(
         enabled=True,
+        trigger_mode="dwell",
         lens_radius_px=100,
         escape_margin_px=50.0,  # escape radius = 150 px
+        escape_hold_s=0.25,
     )
     controller = MagnifierController(settings)
     stabilizer = FixationStabilizer(radius_px=45.0)
@@ -145,6 +148,7 @@ def test_magnifier_dismiss_and_reset():
 def test_magnifier_aim_dwell_fired_click():
     settings = MagnifierSettings(
         enabled=True,
+        trigger_mode="dwell",
         trigger_dwell_s=1.0,
         aim_dwell_s=0.7,
         lens_radius_px=160,
@@ -181,6 +185,7 @@ def test_magnifier_aim_dwell_fired_click():
 def test_magnifier_corner_clamping_exact_mapping():
     settings = MagnifierSettings(
         enabled=True,
+        trigger_mode="dwell",
         trigger_dwell_s=0.5,
         zoom_factor=2.0,
         lens_radius_px=160,
@@ -209,9 +214,11 @@ def test_magnifier_corner_clamping_exact_mapping():
 def test_magnifier_wide_saccade_instant_escape():
     settings = MagnifierSettings(
         enabled=True,
+        trigger_mode="dwell",
         trigger_dwell_s=0.5,
         lens_radius_px=100,
         escape_margin_px=50.0,  # escape radius = 150 px; 2.5x = 375 px
+        wide_saccade_confirm_frames=1,
     )
     controller = MagnifierController(settings)
     stabilizer = FixationStabilizer(radius_px=45.0)
@@ -245,6 +252,7 @@ def _make_linear_mapper(screen_size: tuple[int, int] = (1920, 1080)):
 def test_magnifier_aim_dwell_resets_while_moving_inside_lens():
     settings = MagnifierSettings(
         enabled=True,
+        trigger_mode="dwell",
         trigger_dwell_s=0.5,
         charge_dwell_s=0.3,
         aim_dwell_s=0.7,
@@ -283,11 +291,13 @@ def test_magnifier_aim_dwell_resets_while_moving_inside_lens():
 def test_magnifier_aim_dwell_resets_during_escape_grace_period():
     settings = MagnifierSettings(
         enabled=True,
+        trigger_mode="dwell",
         trigger_dwell_s=0.5,
         charge_dwell_s=0.3,
         aim_dwell_s=0.7,
         lens_radius_px=100,
         escape_margin_px=50.0,  # escape_radius = 150 px
+        escape_hold_s=0.25,
     )
     controller = MagnifierController(settings)
     stabilizer = FixationStabilizer(radius_px=45.0)
@@ -326,6 +336,7 @@ def test_magnifier_aim_dwell_resets_during_escape_grace_period():
 def test_magnifier_respects_allow_aim_click_and_inspect_mode(mode: str, allow_aim_click: bool):
     settings = MagnifierSettings(
         enabled=True,
+        trigger_mode="dwell",
         trigger_dwell_s=0.5,
         charge_dwell_s=0.3,
         aim_dwell_s=0.7,
@@ -350,7 +361,7 @@ def test_magnifier_respects_allow_aim_click_and_inspect_mode(mode: str, allow_ai
 
 @pytest.mark.unit
 def test_magnifier_no_reopen_loop_after_dismiss_on_same_fixation():
-    settings = MagnifierSettings(enabled=True, trigger_dwell_s=1.0, charge_dwell_s=0.7)
+    settings = MagnifierSettings(enabled=True, trigger_mode="dwell", trigger_dwell_s=1.0, charge_dwell_s=0.7)
     controller = MagnifierController(settings)
     stabilizer = FixationStabilizer(radius_px=45.0)
 
@@ -373,10 +384,13 @@ def test_magnifier_no_reopen_loop_after_dismiss_on_same_fixation():
 def test_magnifier_no_reopen_loop_after_escape_on_same_fixation():
     settings = MagnifierSettings(
         enabled=True,
+        trigger_mode="dwell",
         trigger_dwell_s=0.5,
         charge_dwell_s=0.3,
         lens_radius_px=100,
         escape_margin_px=50.0,
+        escape_hold_s=0.25,
+        wide_saccade_confirm_frames=1,
     )
     controller = MagnifierController(settings)
     stabilizer = FixationStabilizer(radius_px=45.0)
@@ -408,12 +422,13 @@ def test_magnifier_no_reopen_loop_after_escape_on_same_fixation():
 def test_cursor_session_dwell_mode_no_infinite_click_or_reopen_loop(mock_cursor):
     from lorena.config import Settings
     from lorena.domain.models import GazeFeatures
-    from lorena.services.cursor_session import CursorSession
+    from lorena.services.cursor_session import CursorSession, SessionContext
 
     settings = Settings()
     settings.tracking.click_mode = "dwell"
     settings.tracking.dwell_s = 1.2
     settings.magnifier.enabled = True
+    settings.magnifier.trigger_mode = "dwell"
     settings.magnifier.mode = "zoom_and_click"
     settings.magnifier.charge_dwell_s = 0.7
     settings.magnifier.trigger_dwell_s = 1.0
@@ -446,11 +461,12 @@ def test_cursor_session_dwell_mode_no_infinite_click_or_reopen_loop(mock_cursor)
 def test_cursor_session_wink_mode_no_aim_dwell_and_no_reopen_after_wink(mock_cursor):
     from lorena.config import Settings
     from lorena.domain.models import GazeFeatures
-    from lorena.services.cursor_session import CursorSession
+    from lorena.services.cursor_session import CursorSession, SessionContext
 
     settings = Settings()
     settings.tracking.click_mode = "wink"
     settings.magnifier.enabled = True
+    settings.magnifier.trigger_mode = "dwell"
     settings.magnifier.mode = "zoom_and_click"
     settings.magnifier.charge_dwell_s = 0.7
     settings.magnifier.trigger_dwell_s = 1.0
@@ -509,12 +525,13 @@ def test_cursor_session_wink_mode_no_aim_dwell_and_no_reopen_after_wink(mock_cur
 def test_cursor_session_inspect_mode_never_fires_clicks(mock_cursor):
     from lorena.config import Settings
     from lorena.domain.models import GazeFeatures
-    from lorena.services.cursor_session import CursorSession
+    from lorena.services.cursor_session import CursorSession, SessionContext
 
     settings = Settings()
     settings.tracking.click_mode = "dwell"
     settings.tracking.dwell_s = 1.2
     settings.magnifier.enabled = True
+    settings.magnifier.trigger_mode = "dwell"
     settings.magnifier.mode = "inspect"
     settings.magnifier.charge_dwell_s = 0.7
     settings.magnifier.trigger_dwell_s = 1.0
@@ -534,4 +551,238 @@ def test_cursor_session_inspect_mode_never_fires_clicks(mock_cursor):
 
     assert active_seen
     assert mock_cursor.clicks == []
+
+
+@pytest.mark.unit
+def test_magnifier_default_wink_other_never_auto_opens_on_dwell():
+    settings = MagnifierSettings()
+    assert settings.trigger_mode == "wink_other"
+    controller = MagnifierController(settings)
+    stabilizer = FixationStabilizer(radius_px=45.0)
+
+    center = np.array([600.0, 400.0])
+    stabilizer(center, 0.0)
+    for step in range(1, 91):
+        status = controller.update(stabilizer, center, step * (1.0 / 30.0))
+        assert status.state is MagnifierState.IDLE
+
+
+@pytest.mark.unit
+def test_magnifier_toggle_opens_wide_roi_and_closes():
+    settings = MagnifierSettings(lens_radius_px=220, zoom_factor=2.0)
+    controller = MagnifierController(settings, screen_size=(1920, 1080))
+    anchor = np.array([960.0, 540.0])
+
+    opened = controller.toggle(anchor, 1.0, fixation_start=0.5)
+    assert opened.state is MagnifierState.ACTIVE
+    assert controller.roi_rect == (850, 430, 1070, 650)
+    assert opened.lens_radius_px == 220
+
+    closed = controller.toggle(anchor, 1.5, fixation_start=0.5)
+    assert closed.state is MagnifierState.IDLE
+    assert controller.roi_rect is None
+
+
+@pytest.mark.unit
+def test_magnifier_wide_saccade_requires_confirm_frames():
+    settings = MagnifierSettings(
+        lens_radius_px=200,
+        escape_margin_px=100.0,  # escape=300; 2.5x=750
+        wide_saccade_confirm_frames=3,
+        escape_hold_s=0.85,
+    )
+    controller = MagnifierController(settings, screen_size=(1920, 1080))
+    stabilizer = FixationStabilizer(radius_px=45.0)
+    center = np.array([500.0, 500.0])
+    stabilizer(center, 0.0)
+    controller.open_at(center, 0.1, fixation_start=0.0)
+
+    spike = np.array([1500.0, 500.0])  # dist=1000 > 750
+    assert controller.update(stabilizer, spike, 0.15).state is MagnifierState.ACTIVE
+    assert controller.update(stabilizer, spike, 0.18).state is MagnifierState.ACTIVE
+    assert controller.update(stabilizer, center, 0.21).state is MagnifierState.ACTIVE
+
+    assert controller.update(stabilizer, spike, 0.24).state is MagnifierState.ACTIVE
+    assert controller.update(stabilizer, spike, 0.27).state is MagnifierState.ACTIVE
+    assert controller.update(stabilizer, spike, 0.30).state is MagnifierState.IDLE
+
+
+@pytest.mark.unit
+def test_magnifier_escape_hold_duration_persists_through_short_glance():
+    settings = MagnifierSettings(
+        lens_radius_px=200,
+        escape_margin_px=100.0,
+        escape_hold_s=0.85,
+        wide_saccade_confirm_frames=3,
+    )
+    controller = MagnifierController(settings, screen_size=(1920, 1080))
+    stabilizer = FixationStabilizer(radius_px=45.0)
+    center = np.array([500.0, 500.0])
+    stabilizer(center, 0.0)
+    controller.open_at(center, 0.0, fixation_start=0.0)
+
+    outside = np.array([900.0, 500.0])  # dist=400 > 300, < 750
+    assert controller.update(stabilizer, outside, 0.10).state is MagnifierState.ACTIVE
+    assert controller.update(stabilizer, outside, 0.50).state is MagnifierState.ACTIVE
+    assert controller.update(stabilizer, outside, 0.96).state is MagnifierState.IDLE
+
+
+@pytest.mark.unit
+def test_magnifier_semantic_snap_prefers_nested_smallest_and_respects_radius():
+    from lorena.domain.models import UITarget
+
+    settings = MagnifierSettings(lens_radius_px=220, zoom_factor=2.0, semantic_snap=True, snap_radius_px=42.0)
+    controller = MagnifierController(settings, screen_size=(1920, 1080))
+    controller.open_at(np.array([960.0, 540.0]), 0.0, fixation_start=0.0)
+
+    outer = UITarget(left=900, top=500, right=1060, bottom=580, name="Container", control_type="listitem")
+    inner = UITarget(left=950, top=525, right=990, bottom=555, name="Salvar", control_type="button")
+    nearby = UITarget(left=1010, top=600, right=1040, bottom=630, name="Fechar", control_type="button")
+    controller.set_targets((outer, inner, nearby))
+
+    # Dentro dos dois alvos aninhados -> escolhe o menor ("Salvar")
+    pos_nested, snapped_nested = controller.resolve_target(np.array([980.0, 540.0]))
+    assert snapped_nested == inner
+    assert pos_nested[0] == pytest.approx(970.0)
+    assert pos_nested[1] == pytest.approx(540.0)
+
+    # Fora de "Fechar" mas dentro do raio magnético (distância 20 px <= 42 px) -> gruda em "Fechar"
+    pos_near, snapped_near = controller.resolve_target(np.array([1130.0, 720.0]))  # real=(1045, 630)
+    assert snapped_near == nearby
+    assert pos_near[0] == pytest.approx(1025.0)
+    assert pos_near[1] == pytest.approx(615.0)
+
+    # Muito longe dos alvos -> mantém mira livre
+    pos_free, snapped_free = controller.resolve_target(np.array([760.0, 340.0]))  # real=(860, 440)
+    assert snapped_free is None
+    assert pos_free[0] == pytest.approx(860.0)
+    assert pos_free[1] == pytest.approx(440.0)
+
+
+@pytest.mark.integration
+def test_cursor_session_toggle_magnifier_transient_none_hover_and_snap_click(mock_cursor):
+    import threading
+
+    from lorena.config import Settings
+    from lorena.domain.models import GazeFeatures, UITarget
+    from lorena.services.cursor_session import CursorSession, SessionContext
+
+    target_ready = threading.Event()
+    expected_button = UITarget(left=980, top=520, right=1020, bottom=560, name="Enviar", control_type="button")
+
+    class _FakeProvider:
+        def query_roi(self, rect):
+            del rect
+            target_ready.set()
+            return (expected_button,)
+
+    settings = Settings()
+    settings.tracking.click_mode = "wink"
+    settings.tracking.lost_after_s = 0.5
+    settings.blink.click_eye = "left"
+    settings.blink.other_eye_magnifier = True
+    settings.magnifier.trigger_mode = "wink_other"
+    settings.magnifier.semantic_snap = True
+    settings.magnifier.snap_radius_px = 42.0
+
+    session = CursorSession(
+        _make_linear_mapper(),
+        mock_cursor,
+        settings,
+        SessionContext(target_provider=_FakeProvider()),
+    )
+    try:
+        t = 0.0
+        dt = 0.033
+        for _ in range(5):
+            feat = GazeFeatures(t, 0.5, 0.0, 0.0, 0.0, 0.3, 0.3, 1.0, 1.0, 1.0, ear_norm_left=1.0, ear_norm_right=1.0)
+            session.on_frame(feat, t)
+            t += dt
+
+        # Pisca olho direito -> abre Lupa sem disparar clique do mouse
+        for _ in range(6):
+            feat = GazeFeatures(t, 0.5, 0.0, 0.0, 0.0, 0.3, 0.05, 1.0, 0.0, 1.0, ear_norm_left=0.95, ear_norm_right=0.20)
+            session.on_frame(feat, t)
+            t += dt
+        reopen = GazeFeatures(t, 0.5, 0.0, 0.0, 0.0, 0.3, 0.3, 1.0, 1.0, 1.0, ear_norm_left=1.0, ear_norm_right=1.0)
+        opened_status = session.on_frame(reopen, t)
+        assert opened_status.magnifier is not None
+        assert opened_status.magnifier.state is MagnifierState.ACTIVE
+        assert mock_cursor.clicks == []
+        t += dt
+
+        assert target_ready.wait(timeout=2.0)
+
+        # Falha transitória de face (< lost_after_s) NÃO fecha a lupa
+        lost_short = session.on_frame(None, t)
+        assert lost_short.magnifier is not None
+        assert lost_short.magnifier.state is MagnifierState.ACTIVE
+        t += dt
+
+        # Feature não finita e head-hold também preservam status da lupa aberta
+        nan_status = session.on_frame(
+            GazeFeatures(t, float("nan"), float("nan"), 0.0, 0.0, 0.3, 0.3, 1.0, 1.0, 0.5, ear_norm_left=1.0, ear_norm_right=1.0),
+            t,
+        )
+        assert nan_status.magnifier is not None
+        assert nan_status.magnifier.state is MagnifierState.ACTIVE
+        t += dt
+
+        hold_status = session.on_frame(
+            GazeFeatures(t, 0.5, 0.0, 0.3, 0.0, 0.3, 0.3, 1.0, 1.0, 1.0, ear_norm_left=1.0, ear_norm_right=1.0),
+            t,
+        )
+        assert hold_status.magnifier is not None
+        assert hold_status.magnifier.state is MagnifierState.ACTIVE
+        t += dt
+
+        # Olha próximo ao botão "Enviar" (real ~ (960, 540), dist 20 px <= 42 px) -> hover e snap no centro (1000, 540)
+        hover_feat = GazeFeatures(t, 0.5, 0.0, 0.0, 0.0, 0.3, 0.3, 1.0, 1.0, 1.0, ear_norm_left=1.0, ear_norm_right=1.0)
+        hover_status = session.on_frame(hover_feat, t)
+        assert hover_status.magnifier is not None
+        assert hover_status.magnifier.snapped_target == expected_button
+        assert np.allclose(mock_cursor.pos, [1000.0, 540.0], atol=1.0)
+        t += dt
+
+        # Pisca olho esquerdo -> clica no centro exato de "Enviar" e fecha a lupa
+        for _ in range(6):
+            feat = GazeFeatures(t, 0.5, 0.0, 0.0, 0.0, 0.05, 0.3, 0.0, 1.0, 1.0, ear_norm_left=0.20, ear_norm_right=0.95)
+            session.on_frame(feat, t)
+            t += dt
+        click_status = session.on_frame(
+            GazeFeatures(t, 0.5, 0.0, 0.0, 0.0, 0.3, 0.3, 1.0, 1.0, 1.0, ear_norm_left=1.0, ear_norm_right=1.0),
+            t,
+        )
+        assert mock_cursor.clicks == ["left"]
+        assert np.allclose(mock_cursor.pos, [1000.0, 540.0], atol=1.0)
+        assert click_status.magnifier is not None
+        assert click_status.magnifier.state is MagnifierState.IDLE
+    finally:
+        session.close()
+
+
+@pytest.mark.integration
+def test_cursor_session_other_eye_ignored_outside_wink_other_mode(mock_cursor):
+    from lorena.config import Settings
+    from lorena.domain.models import GazeFeatures
+    from lorena.services.cursor_session import CursorSession
+
+    settings = Settings()
+    settings.blink.other_eye_magnifier = True
+    settings.magnifier.trigger_mode = "dwell"
+    session = CursorSession(_make_linear_mapper(), mock_cursor, settings)
+    try:
+        t = 0.0
+        for _ in range(6):
+            feat = GazeFeatures(t, 0.5, 0.0, 0.0, 0.0, 0.3, 0.05, 1.0, 0.0, 1.0, ear_norm_left=0.95, ear_norm_right=0.20)
+            session.on_frame(feat, t)
+            assert not session._blink.freeze
+            t += 0.033
+        reopen = session.on_frame(
+            GazeFeatures(t, 0.5, 0.0, 0.0, 0.0, 0.3, 0.3, 1.0, 1.0, 1.0, ear_norm_left=1.0, ear_norm_right=1.0),
+            t,
+        )
+        assert reopen.magnifier is None or reopen.magnifier.state is MagnifierState.IDLE
+    finally:
+        session.close()
 

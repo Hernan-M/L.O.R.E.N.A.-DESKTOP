@@ -1,8 +1,8 @@
-"""Lente de Aumento Inteligente (Assistive Zoom Lens 2.0) com Live ROI e Animações Fluidas.
+"""Lente de Aumento Inteligente (Lupa 3.0 — Sob Demanda, Click-Through e Snap Semântico).
 
-Exibe um overlay circular não-bloqueante expandido (diâmetro 320 px) com Live Viewport a 10 FPS,
-animações cúbicas Ease-In e Ease-Out suaves (220 ms), mira com retículo gravitacional e
-anel verde de confirmação de clique desacoplado.
+Exibe um overlay circular transparente a cliques (diâmetro padrão 440 px, ROI 220×220 px @ 2.0×)
+com snapshot limpo (live refresh opcional), animações cúbicas Ease-In/Ease-Out, cache de textura
+em escala 1.0 (sem re-resize a 30 FPS) e destaque visual dos alvos clicáveis via UI Automation.
 """
 from __future__ import annotations
 
@@ -10,12 +10,11 @@ import logging
 import math
 import sys
 import tkinter as tk
-from typing import Any
 
-import numpy as np
 from PIL import Image, ImageDraw, ImageTk
 
 from lorena.config import MagnifierSettings
+from lorena.domain.models import UITarget
 from lorena.infra import platform
 from lorena.infra.screen_capture import ScreenCapture
 from lorena.services.magnifier_controller import (
@@ -47,6 +46,27 @@ def compute_lens_reticle_pos(status: MagnifierStatus, diameter: int) -> tuple[fl
     return (max(10.0, min(bound, lx)), max(10.0, min(bound, ly)))
 
 
+def project_rect_to_lens(
+    target: UITarget,
+    status: MagnifierStatus,
+    diameter: int,
+) -> tuple[float, float, float, float] | None:
+    """Projeta o retângulo real de um ``UITarget`` para coordenadas do canvas da lente."""
+    ref = status.roi_center if status.roi_center is not None else status.center
+    if ref is None:
+        return None
+    ref_x, ref_y = ref
+    zoom = status.zoom_factor
+    half = diameter / 2.0
+    x1 = max(2.0, min(float(diameter - 2), (target.left - ref_x) * zoom + half))
+    y1 = max(2.0, min(float(diameter - 2), (target.top - ref_y) * zoom + half))
+    x2 = max(2.0, min(float(diameter - 2), (target.right - ref_x) * zoom + half))
+    y2 = max(2.0, min(float(diameter - 2), (target.bottom - ref_y) * zoom + half))
+    if x2 - x1 < 2.0 or y2 - y1 < 2.0:
+        return None
+    return (x1, y1, x2, y2)
+
+
 class MagnifierLens:
     """Overlay visual flutuante para a Lupa Inteligente (Zoom-and-Click 2.0)."""
 
@@ -76,6 +96,7 @@ class MagnifierLens:
         self._win.geometry(f"{self._diameter}x{self._diameter}+0+0")
         self._win.update_idletasks()
         self._capture_excluded: bool = self._apply_capture_exclusion()
+        self._click_through: bool = self._apply_click_through()
 
         self._canvas = tk.Canvas(
             self._win,
@@ -90,6 +111,8 @@ class MagnifierLens:
         self._active_status: MagnifierStatus | None = None
         self._cached_roi_rgba: Image.Image | None = None
         self._current_photo: ImageTk.PhotoImage | None = None
+        self._full_photo: ImageTk.PhotoImage | None = None
+        self._base_image_drawn = False
         self._anim_job: str | None = None
         self._live_job: str | None = None
         self._is_opening = False
@@ -169,6 +192,13 @@ class MagnifierLens:
             log.debug("Não foi possível obter HWND da lente: %s", exc)
             return False
 
+    def _apply_click_through(self) -> bool:
+        try:
+            return platform.enable_window_click_through(int(self._win.winfo_id()))
+        except tk.TclError as exc:
+            log.debug("Não foi possível aplicar click-through na lente: %s", exc)
+            return False
+
     def _open_lens(self, status: MagnifierStatus) -> None:
         """Inicia a captura inicial da tela e animação fluida Ease-In."""
         if status.center is None:
@@ -199,6 +229,7 @@ class MagnifierLens:
         )
         self._win.deiconify()
         self._win.lift()
+        self._click_through = self._apply_click_through()
 
         self._is_opening = True
         self._is_closing = False
@@ -232,6 +263,8 @@ class MagnifierLens:
             roi_rgba = roi_img.convert("RGBA")
             roi_rgba.putalpha(mask)
             self._cached_roi_rgba = roi_rgba
+            self._full_photo = ImageTk.PhotoImage(roi_rgba)
+            self._base_image_drawn = False
         except Exception as exc:
             log.debug("Erro ao capturar textura da tela: %s", exc)
 
@@ -318,25 +351,21 @@ class MagnifierLens:
         )
 
     def _render_lens_frame(self, scale: float) -> None:
-        """Renderiza um frame da lente escalada pelo fator de animação."""
+        """Renderiza o frame base da lente escalado pelo fator de animação."""
         if self._cached_roi_rgba is None:
             return
+        diameter = self._diameter
+        scaled_d = max(10, int(round(diameter * scale)))
+        if abs(scale - 1.0) <= 1e-3 and self._full_photo is not None:
+            self._current_photo = self._full_photo
+            offset = 0
+        else:
+            scaled_img = self._cached_roi_rgba.resize((scaled_d, scaled_d), Image.BILINEAR)
+            self._current_photo = ImageTk.PhotoImage(scaled_img)
+            offset = (diameter - scaled_d) // 2
 
-        D = self._diameter
-        scaled_d = max(10, int(round(D * scale)))
-        scaled_img = self._cached_roi_rgba.resize(
-            (scaled_d, scaled_d), Image.BILINEAR
-        )
-
-        offset = (D - scaled_d) // 2
-
-        self._current_photo = ImageTk.PhotoImage(scaled_img)
         self._canvas.delete("all")
-        self._canvas.create_image(
-            offset, offset, anchor="nw", image=self._current_photo
-        )
-
-        # Borda circular translúcida e elegante em ciano
+        self._canvas.create_image(offset, offset, anchor="nw", image=self._current_photo, tags=("base",))
         self._canvas.create_oval(
             offset + 1,
             offset + 1,
@@ -344,60 +373,95 @@ class MagnifierLens:
             offset + scaled_d - 1,
             outline=theme.ACCENT,
             width=3,
+            tags=("base",),
+        )
+        if scale > 0.8:
+            mid = diameter // 2
+            self._canvas.create_line(mid - 6, mid, mid + 6, mid, fill="#ffffff", width=1, tags=("base",))
+            self._canvas.create_line(mid, mid - 6, mid, mid + 6, fill="#ffffff", width=1, tags=("base",))
+            self._canvas.create_text(mid, 18, text="✕", fill="#90caf9", font=("Segoe UI", 9, "bold"), tags=("base",))
+        self._base_image_drawn = abs(scale - 1.0) <= 1e-3
+
+    def _draw_target_label(self, name: str) -> None:
+        label = name.strip()
+        if not label:
+            return
+        if len(label) > 28:
+            label = label[:27] + "…"
+        mid = self._diameter // 2
+        y_center = self._diameter - 34
+        half_w = max(46, min(self._diameter // 2 - 24, len(label) * 4 + 14))
+        self._canvas.create_rectangle(
+            mid - half_w,
+            y_center - 11,
+            mid + half_w,
+            y_center + 11,
+            fill="#0d1b2a",
+            outline=AIM_PROGRESS_COLOR,
+            width=1,
+            tags=("overlay",),
+        )
+        self._canvas.create_text(
+            mid,
+            y_center,
+            text=label,
+            fill="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            tags=("overlay",),
         )
 
-        # Retículo central discreto e botão "✕" de affordance de escape
-        if scale > 0.8:
-            mid = D // 2
-            # Retículo central branco discreto
-            self._canvas.create_line(
-                mid - 6, mid, mid + 6, mid, fill="#ffffff", width=1
+    def _draw_ui_targets(self, status: MagnifierStatus) -> None:
+        if not status.targets:
+            return
+        snapped = status.snapped_target
+        for target in status.targets:
+            rect = project_rect_to_lens(target, status, self._diameter)
+            if rect is None:
+                continue
+            is_snapped = snapped is not None and target == snapped
+            self._canvas.create_rectangle(
+                *rect,
+                outline=AIM_PROGRESS_COLOR if is_snapped else "#4fc3f7",
+                width=3 if is_snapped else 1,
+                dash=() if is_snapped else (4, 3),
+                tags=("overlay",),
             )
-            self._canvas.create_line(
-                mid, mid - 6, mid, mid + 6, fill="#ffffff", width=1
+        if snapped is not None:
+            self._draw_target_label(snapped.name)
+
+    def _draw_reticle(self, status: MagnifierStatus) -> None:
+        pos = compute_lens_reticle_pos(status, self._diameter)
+        if pos is None:
+            return
+        lx, ly = pos
+        if status.aim_progress > 0.0:
+            aim_r = 16
+            extent = max(1.0, min(359.0, status.aim_progress * 359.0))
+            self._canvas.create_arc(
+                lx - aim_r, ly - aim_r, lx + aim_r, ly + aim_r,
+                start=90, extent=-extent, outline=AIM_PROGRESS_COLOR,
+                style="arc", width=3, tags=("overlay",),
             )
-            # Affordance visual de cancelamento no topo
-            self._canvas.create_text(
-                mid, 18, text="✕", fill="#90caf9", font=("Segoe UI", 9, "bold")
-            )
+        is_snapped = status.snapped_target is not None
+        r_dot = 5 if is_snapped else 4
+        self._canvas.create_oval(
+            lx - r_dot, ly - r_dot, lx + r_dot, ly + r_dot,
+            outline="#ffffff",
+            fill=AIM_PROGRESS_COLOR if (is_snapped or status.aim_progress >= 0.8) else theme.ACCENT,
+            width=1,
+            tags=("overlay",),
+        )
 
     def _redraw_active(self, status: MagnifierStatus) -> None:
-        """Atualiza elementos interativos dentro da lente já aberta."""
+        """Atualiza apenas a camada de overlay quando o snapshot base já estiver em cache."""
         if not self._is_fully_open or self._cached_roi_rgba is None:
             return
-
-        self._render_lens_frame(1.0)
-        pos = compute_lens_reticle_pos(status, self._diameter)
-        if pos is not None:
-            lx, ly = pos
-
-            # Se houver progresso de dwell de mira, desenha o anel verde de clique
-            if status.aim_progress > 0.0:
-                aim_r = 16
-                extent = max(1.0, min(359.0, status.aim_progress * 359.0))
-                self._canvas.create_arc(
-                    lx - aim_r,
-                    ly - aim_r,
-                    lx + aim_r,
-                    ly + aim_r,
-                    start=90,
-                    extent=-extent,
-                    outline=AIM_PROGRESS_COLOR,
-                    style="arc",
-                    width=3,
-                )
-
-            # Ponto de mira central
-            r_dot = 4
-            self._canvas.create_oval(
-                lx - r_dot,
-                ly - r_dot,
-                lx + r_dot,
-                ly + r_dot,
-                outline="#ffffff",
-                fill=AIM_PROGRESS_COLOR if status.aim_progress >= 0.8 else theme.ACCENT,
-                width=1,
-            )
+        if not self._base_image_drawn:
+            self._render_lens_frame(1.0)
+        else:
+            self._canvas.delete("overlay")
+        self._draw_ui_targets(status)
+        self._draw_reticle(status)
 
     def _cancel_animation(self) -> None:
         if self._anim_job is not None:
@@ -420,6 +484,8 @@ class MagnifierLens:
         self._is_fully_open = False
         self._cached_roi_rgba = None
         self._current_photo = None
+        self._full_photo = None
+        self._base_image_drawn = False
         self._active_status = None
         self._canvas.delete("all")
         self._win.withdraw()

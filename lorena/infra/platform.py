@@ -14,6 +14,46 @@ IS_WINDOWS = sys.platform == "win32"
 VK_ESCAPE = 0x1B
 GA_ROOT = 2
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_LAYERED = 0x00080000
+WS_EX_NOACTIVATE = 0x08000000
+
+
+def _load_window_style_api():
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetWindowLongPtrW.argtypes = (wintypes.HWND, ctypes.c_int)
+    user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+    user32.SetWindowLongPtrW.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t)
+    user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+    return user32, wintypes.HWND
+
+
+def enable_window_click_through(widget_hwnd: int) -> bool:
+    """Torna uma janela top-level transparente a cliques e sem roubo de foco no Windows."""
+    if not IS_WINDOWS or widget_hwnd <= 0:
+        return False
+    try:
+        user32, hwnd_type = _load_window_style_api()
+        hwnd = hwnd_type(widget_hwnd)
+        root_hwnd = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+        ex_style = int(user32.GetWindowLongPtrW(root_hwnd, GWL_EXSTYLE))
+        target_style = ex_style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+        if ex_style == target_style:
+            return True
+        ctypes.set_last_error(0)
+        prev = user32.SetWindowLongPtrW(root_hwnd, GWL_EXSTYLE, target_style)
+        if prev == 0 and ctypes.get_last_error() != 0:
+            log.debug("SetWindowLongPtrW falhou (err=%s).", ctypes.get_last_error())
+            return False
+        return True
+    except (AttributeError, OSError, ValueError) as exc:
+        log.debug("Falha ao ativar click-through da janela: %s", exc)
+        return False
 
 
 def exclude_window_from_capture(widget_hwnd: int) -> bool:
